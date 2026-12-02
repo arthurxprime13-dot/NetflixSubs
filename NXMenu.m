@@ -1,22 +1,21 @@
 #import "NXMenu.h"
 #import <objc/message.h>
 
-// Liquid Glass (iOS 26's UIGlassEffect) when the system has it, looked up at run
-// time because the build SDK predates it; a dark material blur otherwise.
+// Liquid Glass (iOS 26's UIGlassEffect) in its clear style: the most see-through
+// one, with little blur and no colour boost, darkened just enough for white text.
+// Looked up at run time because the build SDK predates it. nil before iOS 26.
 static UIVisualEffect* NXGlassEffect(void) {
     Class glass = NSClassFromString(@"UIGlassEffect");
     SEL make = NSSelectorFromString(@"effectWithStyle:");
-    if (glass && [glass respondsToSelector:make]) {
-        UIVisualEffect* effect = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glass, make, 0);  // .regular
-        SEL tint = NSSelectorFromString(@"setTintColor:");
-        if ([effect respondsToSelector:tint]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(effect, tint, [UIColor colorWithWhite:0.1 alpha:0.35]);
-        }
-        if (effect) {
-            return effect;
-        }
+    if (!glass || ![glass respondsToSelector:make]) {
+        return nil;
     }
-    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+    UIVisualEffect* effect = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glass, make, 1);  // .clear
+    SEL tint = NSSelectorFromString(@"setTintColor:");
+    if ([effect respondsToSelector:tint]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(effect, tint, [UIColor colorWithWhite:0 alpha:0.3]);
+    }
+    return effect;
 }
 
 static UIImage* NXSymbol(NSString* name, CGFloat size, UIImageSymbolWeight weight) {
@@ -77,9 +76,9 @@ static UIColor* NXSecondary(void) {
     [NSLayoutConstraint activateConstraints:@[
         [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
-        [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8],
-        [self.heightAnchor constraintGreaterThanOrEqualToConstant:56],
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:5],
+        [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-5],
+        [self.heightAnchor constraintGreaterThanOrEqualToConstant:50],
         [_icon.widthAnchor constraintEqualToConstant:30],
     ]];
     return self;
@@ -101,8 +100,7 @@ static UIColor* NXSecondary(void) {
     NXMenuRow* _track;
     UISwitch* _trackSwitch;
     NXMenuRow* _folder;
-    UIButton* _stopFolder;
-    UIImageView* _folderChevron;
+    UIButton* _folderAccessory;  // a chevron, or "Stop" while a folder is set
     NXMenuRow* _delayRow;
     UILabel* _delayValue;
 }
@@ -120,7 +118,11 @@ static const CGFloat kPadding = 24;
     self.layer.shadowRadius = 24;
     self.layer.shadowOffset = CGSizeMake(0, 8);
 
-    _glass = [[UIVisualEffectView alloc] initWithEffect:NXGlassEffect()];
+    UIVisualEffect* glass = NXGlassEffect();
+    _glass = [[UIVisualEffectView alloc] initWithEffect:glass];
+    if (!glass) {
+        _glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.78];  // no blur: no colour boost
+    }
     _glass.frame = self.bounds;
     _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _glass.layer.cornerRadius = 34;
@@ -132,6 +134,8 @@ static const CGFloat kPadding = 24;
     _scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _scroll.showsVerticalScrollIndicator = NO;
     _scroll.alwaysBounceVertical = NO;
+    _scroll.delaysContentTouches = NO;  // rows react at once
+    _scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [_glass.contentView addSubview:_scroll];
 
     _stack = [UIStackView new];
@@ -142,8 +146,8 @@ static const CGFloat kPadding = 24;
     [NSLayoutConstraint activateConstraints:@[
         [_stack.leadingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.leadingAnchor constant:kPadding],
         [_stack.trailingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.trailingAnchor constant:-kPadding],
-        [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:20],
-        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-16],
+        [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:16],
+        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-10],
         [_stack.widthAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.widthAnchor constant:-2 * kPadding],
     ]];
 
@@ -164,15 +168,12 @@ static const CGFloat kPadding = 24;
     [import addTarget:self action:@selector(import) forControlEvents:UIControlEventTouchUpInside];
     [_stack addArrangedSubview:import];
 
-    _stopFolder = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_stopFolder setTitle:@"Stop" forState:UIControlStateNormal];
-    [_stopFolder setTitleColor:NXSecondary() forState:UIControlStateNormal];
-    _stopFolder.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
-    [_stopFolder addTarget:self action:@selector(forgetFolder) forControlEvents:UIControlEventTouchUpInside];
-    _folderChevron = [self chevron];
-    UIStackView* folderAccessory = [[UIStackView alloc] initWithArrangedSubviews:@[ _stopFolder, _folderChevron ]];
-    folderAccessory.alignment = UIStackViewAlignmentCenter;
-    _folder = [[NXMenuRow alloc] initWithSymbol:@"folder" title:@"Episode Folder" accessory:folderAccessory];
+    _folderAccessory = [UIButton buttonWithType:UIButtonTypeSystem];
+    _folderAccessory.tintColor = NXSecondary();
+    [_folderAccessory setTitleColor:NXSecondary() forState:UIControlStateNormal];
+    _folderAccessory.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    [_folderAccessory addTarget:self action:@selector(folderAccessoryTapped) forControlEvents:UIControlEventTouchUpInside];
+    _folder = [[NXMenuRow alloc] initWithSymbol:@"folder" title:@"Episode Folder" accessory:_folderAccessory];
     _folder.detail.hidden = NO;
     [_folder addTarget:self action:@selector(folder) forControlEvents:UIControlEventTouchUpInside];
     [_stack addArrangedSubview:_folder];
@@ -192,7 +193,7 @@ static const CGFloat kPadding = 24;
     stepper.alignment = UIStackViewAlignmentCenter;
     stepper.spacing = 6;
     _delayRow = [[NXMenuRow alloc] initWithSymbol:@"timer" title:@"Delay" accessory:stepper];
-    _delayRow.detail.text = @"+ shows lines later · tap to reset";
+    _delayRow.detail.text = @"Tap the value to reset";
     _delayRow.detail.hidden = NO;
     [_stack addArrangedSubview:_delayRow];
 
@@ -217,7 +218,7 @@ static const CGFloat kPadding = 24;
     UILabel* label = [UILabel new];
     label.text = name;
     label.textColor = UIColor.whiteColor;
-    label.font = [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
+    label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
     [label setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIView* rule = [UIView new];
     rule.backgroundColor = [UIColor colorWithWhite:1 alpha:0.18];
@@ -226,10 +227,10 @@ static const CGFloat kPadding = 24;
     header.alignment = UIStackViewAlignmentCenter;
     header.spacing = 14;
     if (_stack.arrangedSubviews.count) {
-        [_stack setCustomSpacing:18 afterView:_stack.arrangedSubviews.lastObject];
+        [_stack setCustomSpacing:12 afterView:_stack.arrangedSubviews.lastObject];
     }
     [_stack addArrangedSubview:header];
-    [_stack setCustomSpacing:6 afterView:header];
+    [_stack setCustomSpacing:2 afterView:header];
 }
 
 - (UIImageView*)chevron {
@@ -244,10 +245,10 @@ static const CGFloat kPadding = 24;
     [b setImage:NXSymbol(symbol, 17, UIImageSymbolWeightMedium) forState:UIControlStateNormal];
     b.tintColor = UIColor.whiteColor;
     b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
-    b.layer.cornerRadius = 22;
+    b.layer.cornerRadius = 20;
     [NSLayoutConstraint activateConstraints:@[
-        [b.widthAnchor constraintEqualToConstant:44],
-        [b.heightAnchor constraintEqualToConstant:44],
+        [b.widthAnchor constraintEqualToConstant:40],
+        [b.heightAnchor constraintEqualToConstant:40],
     ]];
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return b;
@@ -257,7 +258,7 @@ static const CGFloat kPadding = 24;
     CGSize fit = [_stack systemLayoutSizeFittingSize:CGSizeMake(width - 2 * kPadding, UILayoutFittingCompressedSize.height)
                        withHorizontalFittingPriority:UILayoutPriorityRequired
                              verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat height = fit.height + 20 + 16;
+    CGFloat height = fit.height + 16 + 10;
     _scroll.alwaysBounceVertical = height > maxHeight;
     return CGSizeMake(width, MIN(height, maxHeight));
 }
@@ -269,8 +270,13 @@ static const CGFloat kPadding = 24;
     _track.detail.text = has ? self.trackName.stringByDeletingPathExtension : @"No file loaded";
     _track.detail.hidden = NO;
     _folder.detail.text = self.folderName ?: @"Loads each episode's file by itself";
-    _stopFolder.hidden = self.folderName == nil;
-    _folderChevron.hidden = self.folderName != nil;
+    if (self.folderName) {
+        [_folderAccessory setImage:nil forState:UIControlStateNormal];
+        [_folderAccessory setTitle:@"Stop" forState:UIControlStateNormal];
+    } else {
+        [_folderAccessory setTitle:nil forState:UIControlStateNormal];
+        [_folderAccessory setImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
+    }
     _delayValue.text = [NSString stringWithFormat:@"%+.1f s", self.delay];
     _delayRow.enabled = has && self.trackOn;
 }
@@ -300,8 +306,12 @@ static const CGFloat kPadding = 24;
     [self.actions panelClose];
     [self.actions panelChooseFolder];
 }
-- (void)forgetFolder {
-    [self.actions panelForgetFolder];
+- (void)folderAccessoryTapped {
+    if (self.folderName) {
+        [self.actions panelForgetFolder];
+    } else {
+        [self folder];
+    }
 }
 - (void)earlier {
     [self.actions panelNudgeDelay:-0.5];

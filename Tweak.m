@@ -125,6 +125,23 @@ typedef NS_ENUM(NSInteger, NXPick) {
 
 #pragma mark - Controller
 
+// Root of the menu's window: landscape like the player, no status bar; a tap on it
+// (outside the menu) closes the menu.
+@interface NXMenuOverlay : UIViewController
+@end
+
+@implementation NXMenuOverlay
+- (BOOL)prefersStatusBarHidden {
+    return YES;
+}
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    return YES;
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskLandscape;
+}
+@end
+
 @interface NXController : NSObject <UIGestureRecognizerDelegate, UIDocumentPickerDelegate, NXPanelActions>
 @end
 
@@ -146,7 +163,8 @@ typedef NS_ENUM(NSInteger, NXPick) {
     // the Fansub menu it opens.
     UIButton* _menuButton;
     NXMenu* _menu;
-    UIView* _menuShield;                  // catches a tap outside the open menu
+    UIWindow* _menuWindow;                // the menu's own window, above Netflix's: Netflix's
+                                          // gestures never see its touches; a tap outside closes it
     __weak UIView* _topAnchor;            // a Netflix top-bar button found by its label
     __weak UIView* _menuButtonMirror;     // the Netflix view whose fade our button copies
     __weak UIView* _menuButtonMirrorStop; // ...counting its opacity up to this view
@@ -231,6 +249,9 @@ typedef NS_ENUM(NSInteger, NXPick) {
         if ([scene isKindOfClass:UIWindowScene.class] && scene.activationState == UISceneActivationStateForegroundActive) {
             [windows addObjectsFromArray:((UIWindowScene*)scene).windows];
         }
+    }
+    if (_menuWindow) {
+        [windows removeObject:_menuWindow];
     }
     return windows;
 }
@@ -475,7 +496,7 @@ static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSM
             UIView* v = stack.lastObject;
             [stack removeLastObject];
             visited++;
-            if (v == _hud || v == _subtitleView || v == _volumeView || v == _menu || v == _menuShield || v == _menuButton || v.hidden || v.alpha < 0.05) {
+            if (v == _hud || v == _subtitleView || v == _volumeView || v == _menuButton || v.hidden || v.alpha < 0.05) {
                 continue;
             }
             if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIButton.class]) {
@@ -1081,7 +1102,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
         return YES;
     }
     UIView* host = _host;
-    if (!host || !_playerLayer || host.window != gesture.view || _menu.superview) {
+    if (!host || !_playerLayer || host.window != gesture.view || [self menuOpen]) {
         return NO;  // (no swipes while the Fansub menu is open)
     }
     // Netflix's buttons, sliders and menus (and our button) keep their touches.
@@ -1378,7 +1399,7 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         UIView* v = stack.lastObject;
         [stack removeLastObject];
         visited++;
-        if (v.hidden || v == _menuButton || v == _menu || v == _menuShield || v == _hud || v == _subtitleView) {
+        if (v.hidden || v == _menuButton || v == _hud || v == _subtitleView) {
             continue;
         }
         if (NXIsTopBarLabel(v.accessibilityLabel)) {
@@ -1567,13 +1588,18 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
     _topBarLog = nil;
 }
 
+- (BOOL)menuOpen {
+    return _menuWindow && !_menuWindow.hidden;
+}
+
 - (void)menuButtonTapped {
-    if (_menu.superview && _menu.alpha > 0.5) {
-        [self closeMenu];
+    if ([self menuOpen] && _menu.alpha > 0.5) {
+        [self closeMenuAnimated:YES];
         return;
     }
     UIWindow* window = _menuButton.window ?: _host.window;
-    if (!window) {
+    UIWindowScene* scene = window.windowScene;
+    if (!scene) {
         return;
     }
     [NXHaptics tick];
@@ -1582,28 +1608,42 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         _menu.actions = self;
     }
     [self refreshPanel];
+    if (!_menuWindow || _menuWindow.windowScene != scene) {
+        _menuWindow.hidden = YES;
+        _menuWindow = [[UIWindow alloc] initWithWindowScene:scene];
+        _menuWindow.windowLevel = UIWindowLevelNormal + 5;
+        _menuWindow.backgroundColor = UIColor.clearColor;
+        NXMenuOverlay* overlay = [NXMenuOverlay new];
+        overlay.view.backgroundColor = UIColor.clearColor;
+        UITapGestureRecognizer* outside = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tappedOutsideMenu:)];
+        outside.cancelsTouchesInView = NO;  // the menu's own rows keep their taps
+        [overlay.view addGestureRecognizer:outside];
+        _menuWindow.rootViewController = overlay;
+    }
+    _menuWindow.frame = window.frame;
+    _menuWindow.hidden = NO;  // shown, never made key: Netflix keeps the keyboard and focus
+    UIView* root = _menuWindow.rootViewController.view;
+    [root layoutIfNeeded];
 
-    [_menuShield removeFromSuperview];
-    _menuShield = [[UIView alloc] initWithFrame:window.bounds];
-    _menuShield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [_menuShield addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeMenu)]];
-    [window addSubview:_menuShield];
-
-    // Top right, over our button, like a player's settings menu.
+    // Top right, over our button, like a player's settings menu. Both windows cover
+    // the screen, so window coordinates match.
     UIEdgeInsets safe = window.safeAreaInsets;
-    CGFloat right = window.bounds.size.width - MAX(safe.right, 16);
+    CGSize bounds = window.bounds.size;
+    CGFloat right = bounds.width - MAX(safe.right, 16);
     if (_menuButton.window == window) {
         right = MIN(right, CGRectGetMaxX([_menuButton convertRect:_menuButton.bounds toView:window]) + 12);
     }
     CGFloat top = MAX(safe.top, 12);
-    CGFloat maxHeight = window.bounds.size.height - top - MAX(safe.bottom, 12);
-    CGFloat width = MIN(420, window.bounds.size.width - 32);
+    CGFloat maxHeight = bounds.height - top - MAX(safe.bottom, 12);
+    CGFloat width = MIN(420, bounds.width - 32);
     CGSize size = [_menu sizeForWidth:width maxHeight:maxHeight];
     [_menu.layer removeAllAnimations];
     _menu.transform = CGAffineTransformIdentity;
     _menu.layer.anchorPoint = CGPointMake(1, 0);
     _menu.frame = CGRectMake(right - size.width, top, size.width, size.height);
-    [window addSubview:_menu];
+    if (_menu.superview != root) {
+        [root addSubview:_menu];
+    }
     _menu.alpha = 0;
     _menu.transform = CGAffineTransformMakeScale(0.9, 0.9);
     [UIView animateWithDuration:0.35
@@ -1618,11 +1658,27 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
                      completion:nil];
 }
 
+- (void)tappedOutsideMenu:(UITapGestureRecognizer*)tap {
+    if (!CGRectContainsPoint(_menu.frame, [tap locationInView:tap.view])) {
+        [self closeMenuAnimated:YES];
+    }
+}
+
 - (void)closeMenu {
-    [_menuShield removeFromSuperview];
-    _menuShield = nil;
+    [self closeMenuAnimated:NO];
+}
+
+// Not animated before a picker or share sheet opens, so nothing covers it.
+- (void)closeMenuAnimated:(BOOL)animated {
+    UIWindow* menuWindow = _menuWindow;
     NXMenu* menu = _menu;
-    if (!menu.superview) {
+    if (!menuWindow || menuWindow.hidden) {
+        return;
+    }
+    if (!animated) {
+        [menu.layer removeAllAnimations];
+        menu.alpha = 0;
+        menuWindow.hidden = YES;
         return;
     }
     [UIView animateWithDuration:0.2
@@ -1632,7 +1688,7 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         }
         completion:^(BOOL finished) {
             if (menu.alpha < 0.01) {  // not reopened meanwhile
-                [menu removeFromSuperview];
+                menuWindow.hidden = YES;
                 menu.transform = CGAffineTransformIdentity;
             }
         }];
