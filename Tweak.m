@@ -248,16 +248,24 @@ typedef NS_ENUM(NSInteger, NXPick) {
     [self findNetflixSubtitleLayers];
 }
 
-// The real player fills the screen; trailers on the Home screen and title pages do not.
+// The real player is a landscape screen filled edge to edge in one direction (a 16:9
+// episode leaves bars at the sides of a taller screen); trailers on the Home screen
+// and title pages are portrait cards.
 - (BOOL)fillsScreen:(AVPlayerLayer*)layer {
     UIView* view = [self viewOwningLayer:layer];
     UIWindow* window = view.window;
     if (!window) {
         return NO;
     }
+    CGSize screen = window.bounds.size;
+    if (screen.width <= screen.height) {
+        return NO;
+    }
     CGRect frame = [layer convertRect:layer.bounds toLayer:window.layer];
     CGRect visible = CGRectIntersection(frame, window.bounds);
-    return visible.size.width >= window.bounds.size.width * 0.9 && visible.size.height >= window.bounds.size.height * 0.9;
+    BOOL edgeToEdge = visible.size.width >= screen.width * 0.9 || visible.size.height >= screen.height * 0.9;
+    BOOL large = visible.size.width * visible.size.height >= screen.width * screen.height * 0.5;
+    return edgeToEdge && large;
 }
 
 // Logs big layers once, if a landscape (likely player) screen shows no AVPlayerLayer.
