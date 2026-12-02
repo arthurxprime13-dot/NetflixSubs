@@ -37,19 +37,19 @@ static UILabel* NXLabel(CGFloat size, UIFontWeight weight) {
         return nil;
     }
     self.translatesAutoresizingMaskIntoConstraints = NO;
-    self.layer.cornerRadius = 16;
+    self.layer.cornerRadius = 12;
     self.layer.cornerCurve = kCACornerCurveContinuous;
     self.clipsToBounds = YES;
     self.alpha = 0;
     self.userInteractionEnabled = NO;
 
-    _title = NXLabel(24, UIFontWeightBold);
+    _title = NXLabel(18, UIFontWeightBold);
     _icon = [UIImageView new];
     _icon.translatesAutoresizingMaskIntoConstraints = NO;
     _icon.tintColor = UIColor.whiteColor;
     _icon.contentMode = UIViewContentModeScaleAspectFit;
     UIStackView* top = [[UIStackView alloc] initWithArrangedSubviews:@[ _icon, _title ]];
-    top.spacing = 8;
+    top.spacing = 6;
     top.alignment = UIStackViewAlignmentCenter;
 
     _track = [UIView new];
@@ -62,27 +62,27 @@ static UILabel* NXLabel(CGFloat size, UIFontWeight weight) {
     _fill.layer.cornerRadius = 1.5;
     [_track addSubview:_fill];
 
-    _left = NXLabel(15, UIFontWeightMedium);
-    _right = NXLabel(15, UIFontWeightMedium);
+    _left = NXLabel(13, UIFontWeightMedium);
+    _right = NXLabel(13, UIFontWeightMedium);
     _right.textColor = [UIColor colorWithWhite:1 alpha:0.5];
     _row = [[UIStackView alloc] initWithArrangedSubviews:@[ _left, [UIView new], _right ]];
-    _row.spacing = 16;
+    _row.spacing = 12;
 
     UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[ top, _track, _row ]];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 8;
+    stack.spacing = 6;
     [self.contentView addSubview:stack];
 
     _fillWidth = [_fill.widthAnchor constraintEqualToConstant:0];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:14],
-        [stack.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-14],
-        [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:10],
-        [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10],
-        [self.widthAnchor constraintGreaterThanOrEqualToConstant:140],
-        [_icon.widthAnchor constraintEqualToConstant:24],
-        [_icon.heightAnchor constraintEqualToConstant:24],
+        [stack.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:12],
+        [stack.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-12],
+        [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:8],
+        [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-8],
+        [self.widthAnchor constraintGreaterThanOrEqualToConstant:120],
+        [_icon.widthAnchor constraintEqualToConstant:20],
+        [_icon.heightAnchor constraintEqualToConstant:20],
         [_track.heightAnchor constraintEqualToConstant:3],
         [_fill.leadingAnchor constraintEqualToAnchor:_track.leadingAnchor],
         [_fill.topAnchor constraintEqualToAnchor:_track.topAnchor],
@@ -100,7 +100,7 @@ static UILabel* NXLabel(CGFloat size, UIFontWeight weight) {
              hold:(BOOL)hold {
     _title.text = title;
     UIImageSymbolConfiguration* config =
-        [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
+        [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
     _icon.image = symbol ? [UIImage systemImageNamed:symbol withConfiguration:config] : nil;
     _icon.hidden = symbol == nil;
     _track.hidden = fraction < 0;
