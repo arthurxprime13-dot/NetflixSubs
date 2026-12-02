@@ -26,6 +26,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <string.h>
+#import <stdlib.h>
 #import "NXSubtitles.h"
 #import "NXHUD.h"
 #import "NXLog.h"
@@ -1505,9 +1507,11 @@ typedef struct {
     IMP original;
 } NXMethodHook;
 
-static NXMethodHook NXMethodHooks[24];
+static NXMethodHook NXMethodHooks[64];
 static NSUInteger NXMethodHookCount;
 static __weak id NXPlayerInternal;
+static __weak id NXLastSubtitleController;
+static NSMutableSet* NXControllerDiscoveryLog;
 static NSArray* NXLastSubtitleOptions;
 static id NXFansubOption;
 static id NXFansubOptionV3;
@@ -1642,13 +1646,27 @@ static id NXFansubOptionLike(NSArray* options) {
 }
 
 static IMP NXOriginalImplementation(id self, SEL selector) {
-    for (NSInteger i = (NSInteger)NXMethodHookCount - 1; i >= 0; i--) {
+    IMP result = NULL;
+    NSUInteger bestDistance = NSUIntegerMax;
+    Class actual = object_getClass(self);
+    for (NSUInteger i = 0; i < NXMethodHookCount; i++) {
         NXMethodHook* hook = &NXMethodHooks[i];
-        if (hook->selector == selector && [self isKindOfClass:hook->cls]) {
-            return hook->original;
+        if (hook->selector != selector) {
+            continue;
+        }
+        NSUInteger distance = 0;
+        for (Class cls = actual; cls; cls = class_getSuperclass(cls)) {
+            if (cls == hook->cls) {
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    result = hook->original;
+                }
+                break;
+            }
+            distance++;
         }
     }
-    return NULL;
+    return result;
 }
 
 static void NXHookMethod(Class cls, SEL selector, IMP replacement) {
@@ -1683,8 +1701,9 @@ static NSArray* NXAvailableOptions(id self, SEL selector) {
     NSString* name = NSStringFromClass(object_getClass(self));
     if (![NXAvailableLogClasses containsObject:name]) {
         [NXAvailableLogClasses addObject:name];
-        NXLog(@"real Subtitles row: %@ supplied %lu options (fansub included: %@)", name,
-              (unsigned long)options.count, NXFansubOptionIn(options) ? @"yes" : @"no");
+        NXLog(@"real Subtitles row: %@ supplied %lu options of %@ (fansub included: %@)", name,
+              (unsigned long)options.count, options.firstObject ? NSStringFromClass([options.firstObject class]) : @"none",
+              NXFansubOptionIn(options) ? @"yes" : @"no");
     }
     return options;
 }
@@ -1769,6 +1788,50 @@ static void NXPlayerSelectionChanged(id self, SEL selector, id player, id select
     original(self, selector, player, shownSelection, withFansub);
 }
 
+// Hook the concrete controller returned by the player, not just the classes we
+// found in static metadata. Netflix has several controller/proxy implementations,
+// and the active one depends on the playback path.
+static void NXHookControllerClass(Class cls) {
+    if (!cls) {
+        return;
+    }
+    if (!NXControllerDiscoveryLog) {
+        NXControllerDiscoveryLog = [NSMutableSet new];
+    }
+    NSString* key = [@"hooks:" stringByAppendingString:NSStringFromClass(cls)];
+    if ([NXControllerDiscoveryLog containsObject:key]) {
+        return;
+    }
+    [NXControllerDiscoveryLog addObject:key];
+    NXLog(@"real Subtitles row: discovering controller %@", NSStringFromClass(cls));
+    NXHookMethod(cls, @selector(availableSubtitleOptions), (IMP)NXAvailableOptions);
+    NXHookMethod(cls, @selector(selectedSubtitleOption), (IMP)NXSelectedOption);
+    NXHookMethod(cls, @selector(selectSubtitleOption:), (IMP)NXSelectOption);
+}
+
+static id NXSubtitleAudioController(id self, SEL selector) {
+    id (*original)(id, SEL) = (id (*)(id, SEL))NXOriginalImplementation(self, selector);
+    if (!original) {
+        return nil;
+    }
+    id controller = original(self, selector);
+    if (controller) {
+        NXLastSubtitleController = controller;
+        if (!NXControllerDiscoveryLog) {
+            NXControllerDiscoveryLog = [NSMutableSet new];
+        }
+        NSString* key = [NSString stringWithFormat:@"return:%@->%@", NSStringFromClass(object_getClass(self)),
+                         NSStringFromClass(object_getClass(controller))];
+        if (![NXControllerDiscoveryLog containsObject:key]) {
+            [NXControllerDiscoveryLog addObject:key];
+            NXLog(@"subtitleAudioController: %@ returned %@", NSStringFromClass(object_getClass(self)),
+                  NSStringFromClass(object_getClass(controller)));
+        }
+        NXHookControllerClass(object_getClass(controller));
+    }
+    return controller;
+}
+
 static void NXInstallRealTrackHooks(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -1779,10 +1842,28 @@ static void NXInstallRealTrackHooks(void) {
                      (IMP)NXPlayerSelectionChanged);
 
         for (NSString* name in @[ @"AudioSubtitleManager", @"AudioSubtitleManagerV3", @"SP2", @"PlaygraphPathPlayer", @"OfflinePlayback" ]) {
-            Class cls = NSClassFromString(name);
-            NXHookMethod(cls, @selector(availableSubtitleOptions), (IMP)NXAvailableOptions);
-            NXHookMethod(cls, @selector(selectedSubtitleOption), (IMP)NXSelectedOption);
-            NXHookMethod(cls, @selector(selectSubtitleOption:), (IMP)NXSelectOption);
+            NXHookControllerClass(NSClassFromString(name));
+        }
+
+        // Log the actual controller returned through each player implementation.
+        for (NSString* name in @[ @"_TtC3Nbp10PlayerImpl", @"NFStreamingPlayer", @"PGPlayer", @"PlaygraphPlayer",
+                                  @"PlaygraphPathPlayer", @"DelegatingNFPlayer", @"NFOfflinePlayer", @"NFPlayerBase", @"SP2" ]) {
+            NXHookMethod(NSClassFromString(name), @selector(subtitleAudioController), (IMP)NXSubtitleAudioController);
+        }
+
+        // Some Swift controller variants are registered under module-specific
+        // names that are not useful hard-coded API. Discover those at runtime.
+        int count = objc_getClassList(NULL, 0);
+        Class* classes = (Class*)malloc(sizeof(Class) * MAX(count, 1));
+        if (classes) {
+            count = objc_getClassList(classes, count);
+            for (int i = 0; i < count; i++) {
+                const char* name = class_getName(classes[i]);
+                if (name && (strstr(name, "SubtitleAudioController") || strstr(name, "AudioSubtitleManager"))) {
+                    NXHookControllerClass(classes[i]);
+                }
+            }
+            free(classes);
         }
         NXLog(@"real Subtitles row: installed %lu method hooks", (unsigned long)NXMethodHookCount);
     });
@@ -1792,7 +1873,8 @@ static void NXInstallRealTrackHooks(void) {
 // track. Going through setSubtitleOption: also lets Netflix publish its normal
 // selection callback and redraw its own list.
 static void NXSynchronizeRealTrack(BOOL fansubOn) {
-    if (!NXPlayerInternal) {
+    id target = NXPlayerInternal ?: NXLastSubtitleController;
+    if (!target) {
         if (fansubOn) {
             [NXController.shared selectNetflixOff];
         }
@@ -1800,13 +1882,13 @@ static void NXSynchronizeRealTrack(BOOL fansubOn) {
     }
     id custom = NXFansubOptionLike(NXLastSubtitleOptions);
     id option = fansubOn ? custom : objc_getAssociatedObject(custom, &NXOffOptionAssociation) ?: NXOffOptionIn(NXLastSubtitleOptions);
-    if (!fansubOn && !option && [NXPlayerInternal respondsToSelector:@selector(subtitleOptionForOff)]) {
+    if (!fansubOn && !option && [target respondsToSelector:@selector(subtitleOptionForOff)]) {
         id (*message)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
-        option = message(NXPlayerInternal, @selector(subtitleOptionForOff));
+        option = message(target, @selector(subtitleOptionForOff));
     }
     if (option) {
         void (*setOption)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
-        setOption(NXPlayerInternal, @selector(setSubtitleOption:), option);
+        setOption(target, NXPlayerInternal ? @selector(setSubtitleOption:) : @selector(selectSubtitleOption:), option);
     } else if (fansubOn) {
         [NXController.shared selectNetflixOff];
     }
