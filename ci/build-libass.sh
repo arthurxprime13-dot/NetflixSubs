@@ -20,7 +20,7 @@ meson wrap install fribidi
 meson wrap install harfbuzz
 
 meson setup build \
-  --cross-file "$HERE/ios-arm64.txt" \
+  --cross-file "${CROSS_FILE:-$HERE/ios-arm64.txt}" \
   --prefix "$PREFIX" \
   --buildtype release \
   --default-library static \
