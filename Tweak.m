@@ -5,8 +5,8 @@
 //  app's windows for a visible AVPlayerLayer, and while one is on screen it
 //    - draws the loaded subtitle file over the picture with libass, timed from
 //      the AVPlayer's current time (plus an adjustable delay), and hides Netflix's
-//      own subtitle layer meanwhile (unless "show both" is chosen);
-//    - adds a "Fansub Subtitles" section to Netflix's own Audio & Subtitles screen;
+//      own subtitle layer meanwhile; picking a Netflix language switches it off;
+//    - adds a "Fansub Subtitles" track list to Netflix's Audio & Subtitles screen;
 //    - with a subtitle folder chosen, loads the file for the episode Netflix shows
 //      ("S1:E2" -> a file named ...S01E02...);
 //    - adds gesture recognizers to the window, next to Netflix's own:
@@ -38,7 +38,7 @@ static NSString* const kDelaysKey = @"NXSubsDelays";          // { subtitle file
 static NSString* const kLastDelayKey = @"NXSubsLastDelay";    // starting delay for new files
 static NSString* const kCurrentKey = @"NXSubsCurrentName";    // manually loaded file, restored at launch
 static NSString* const kFolderKey = @"NXSubsFolderBookmark";  // folder for per-episode auto-loading
-static NSString* const kShowNetflixKey = @"NXSubsShowNetflix";
+static NSString* const kOffKey = @"NXSubsTrackOff";  // the fansub track is switched off (file kept)
 static NSString* const kHintKey = @"NXSubsHintShown3";
 
 typedef NS_ENUM(NSInteger, NXPan) {
@@ -122,7 +122,10 @@ typedef NS_ENUM(NSInteger, NXPick) {
     MPVolumeView* _volumeView;
 
     // Netflix's own screens / subtitles, found by looking, never hooked.
-    NXPanel* _panel;  // our section, placed in Netflix's Audio & Subtitles screen
+    NXPanel* _panel;  // our track list, placed in Netflix's Audio & Subtitles screen
+    __weak UIView* _panelRoot;            // Netflix's Audio & Subtitles view holding it
+    __weak UIView* _subtitlesHeading;     // Netflix's "Subtitles" heading there
+    UITapGestureRecognizer* _netflixPick;  // watches taps on Netflix's subtitle list
     NSHashTable<CALayer*>* _netflixSubtitleLayers;
     CFTimeInterval _attachedAt;
     NSString* _episode;  // "S01E02", from Netflix's title label
@@ -453,7 +456,17 @@ static BOOL NXVisible(UIView* v) {
     }
     if (_panel.superview != root) {
         [root addSubview:_panel];
-        NXLog(@"Fansub section added to Netflix's Audio & Subtitles screen (%@)", NSStringFromClass(root.class));
+        NXLog(@"Fansub list added to Netflix's Audio & Subtitles screen (%@)", NSStringFromClass(root.class));
+    }
+    _panelRoot = root;
+    _subtitlesHeading = subtitles;
+    if (_netflixPick.view != root) {
+        [_netflixPick.view removeGestureRecognizer:_netflixPick];
+        _netflixPick = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(netflixListTapped:)];
+        _netflixPick.cancelsTouchesInView = NO;
+        _netflixPick.delaysTouchesEnded = NO;
+        _netflixPick.delegate = self;
+        [root addGestureRecognizer:_netflixPick];
     }
     [self refreshPanel];
     CGRect a = [audio convertRect:audio.bounds toView:root];
@@ -475,11 +488,136 @@ static BOOL NXVisible(UIView* v) {
     if (!_panel) {
         return;
     }
-    _panel.subtitleName = _subtitles.loaded ? _subtitleName : nil;
+    _panel.trackName = _subtitles.loaded ? _subtitleName : nil;
+    _panel.trackOn = [self trackOn];
     _panel.delay = _delay;
     _panel.folderName = _folder.lastPathComponent;
-    _panel.netflixShown = [self showNetflixToo];
     [_panel refresh];
+}
+
+#pragma mark - Switching between the fansub track and Netflix's
+
+- (BOOL)trackOn {
+    return _subtitles.loaded && ![NSUserDefaults.standardUserDefaults boolForKey:kOffKey];
+}
+
+- (void)setTrackOn:(BOOL)on {
+    [NSUserDefaults.standardUserDefaults setBool:!on forKey:kOffKey];
+    if (!on) {
+        _subtitleView.layer.contents = nil;
+    }
+    [self setNetflixSubtitlesHidden:[self trackOn]];
+    [self refreshPanel];
+}
+
+// A tap on a row of Netflix's own subtitle list: a language switches the fansub
+// track off (like picking another track); Netflix's "Off" leaves it on.
+- (void)netflixListTapped:(UITapGestureRecognizer*)tap {
+    UIView* root = _panelRoot;
+    UIView* heading = _subtitlesHeading;
+    if (!root || !heading || ![self trackOn]) {
+        return;
+    }
+    CGPoint p = [tap locationInView:root];
+    CGRect h = [heading convertRect:heading.bounds toView:root];
+    if (p.x < CGRectGetMinX(h) - 30 || p.y < CGRectGetMaxY(h)) {
+        return;  // not in the Subtitles column
+    }
+    NSString* text = [self rowTextAt:p in:root];
+    if (!text.length || [text isEqualToString:@"Off"]) {
+        return;
+    }
+    NXLog(@"Netflix subtitle picked: %@; fansub track off", text);
+    [self setTrackOn:NO];
+    [NXHaptics tick];
+}
+
+// The text of the list row under a point: the label in the tapped cell.
+- (NSString*)rowTextAt:(CGPoint)p in:(UIView*)root {
+    UIView* hit = [root hitTest:p withEvent:nil];
+    UIView* row = hit;
+    for (UIView* v = hit; v && v != root; v = v.superview) {
+        if ([v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class]) {
+            row = v;
+            break;
+        }
+    }
+    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:row ?: root];
+    while (stack.count) {
+        UIView* v = stack.firstObject;
+        [stack removeObjectAtIndex:0];
+        if ([v isKindOfClass:UILabel.class] && ((UILabel*)v).text.length) {
+            return ((UILabel*)v).text;
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return nil;
+}
+
+// Best effort: tick Netflix's own "Off" row, so its list agrees with ours. Uses
+// the list's public UIKit selection calls; if that is not possible, Netflix's
+// subtitles are only hidden.
+- (void)selectNetflixOff {
+    UIView* root = _panelRoot;
+    UIView* heading = _subtitlesHeading;
+    if (!root.window || !heading) {
+        return;
+    }
+    CGRect h = [heading convertRect:heading.bounds toView:root];
+    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:root];
+    while (stack.count) {
+        UIView* v = stack.lastObject;
+        [stack removeLastObject];
+        if (v == _panel) {
+            continue;
+        }
+        if ([v isKindOfClass:UILabel.class] && [((UILabel*)v).text isEqualToString:@"Off"]) {
+            CGRect f = [v convertRect:v.bounds toView:root];
+            if (CGRectGetMinX(f) >= CGRectGetMinX(h) - 30) {
+                [self selectRowContaining:v];
+                return;
+            }
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+}
+
+- (void)selectRowContaining:(UIView*)label {
+    for (UIView* v = label; v; v = v.superview) {
+        if ([v isKindOfClass:UICollectionViewCell.class]) {
+            UICollectionView* list = nil;
+            for (UIView* u = v.superview; u; u = u.superview) {
+                if ([u isKindOfClass:UICollectionView.class]) {
+                    list = (UICollectionView*)u;
+                    break;
+                }
+            }
+            NSIndexPath* path = [list indexPathForCell:(UICollectionViewCell*)v];
+            if (path && [list.delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) {
+                [list selectItemAtIndexPath:path animated:NO scrollPosition:UICollectionViewScrollPositionNone];
+                [list.delegate collectionView:list didSelectItemAtIndexPath:path];
+                NXLog(@"Netflix subtitles set to Off");
+            }
+            return;
+        }
+        if ([v isKindOfClass:UITableViewCell.class]) {
+            UITableView* list = nil;
+            for (UIView* u = v.superview; u; u = u.superview) {
+                if ([u isKindOfClass:UITableView.class]) {
+                    list = (UITableView*)u;
+                    break;
+                }
+            }
+            NSIndexPath* path = [list indexPathForCell:(UITableViewCell*)v];
+            if (path && [list.delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+                [list selectRowAtIndexPath:path animated:NO scrollPosition:UITableViewScrollPositionNone];
+                [list.delegate tableView:list didSelectRowAtIndexPath:path];
+                NXLog(@"Netflix subtitles set to Off");
+            }
+            return;
+        }
+    }
+    NXLog(@"Netflix's Off row is not a list cell; Netflix's subtitles are only hidden");
 }
 
 - (void)logScreen {
@@ -537,10 +675,6 @@ static BOOL NXVisible(UIView* v) {
     }
 }
 
-- (BOOL)showNetflixToo {
-    return [NSUserDefaults.standardUserDefaults boolForKey:kShowNetflixKey];
-}
-
 #pragma mark - Frame tick
 
 - (void)tick {
@@ -553,14 +687,14 @@ static BOOL NXVisible(UIView* v) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (_frame % 6 == 0) {
-        [self setNetflixSubtitlesHidden:_subtitles.loaded && ![self showNetflixToo]];
+        [self setNetflixSubtitlesHidden:[self trackOn]];
     }
     [self drawSubtitles:playerLayer host:host];
     [CATransaction commit];
 }
 
 - (void)drawSubtitles:(AVPlayerLayer*)playerLayer host:(UIView*)host {
-    if (!_subtitles.loaded) {
+    if (![self trackOn]) {
         if (_subtitleView.layer.contents) {
             _subtitleView.layer.contents = nil;
         }
@@ -641,10 +775,14 @@ static BOOL NXVisible(UIView* v) {
             self->_subtitleName = url.lastPathComponent;
             self->_delay = [self savedDelayFor:self->_subtitleName];
             self->_subtitleView.layer.contents = nil;
+            [self setNetflixSubtitlesHidden:[self trackOn]];
+            if ([self trackOn]) {
+                [self selectNetflixOff];
+            }
             [self refreshPanel];
             if (announce) {
                 [NXHaptics success];
-                [self->_hud showTitle:@"Subtitles on" image:@"captions.bubble.fill" fraction:-1
+                [self->_hud showTitle:[self trackOn] ? @"Subtitles on" : @"Subtitles loaded" image:@"captions.bubble.fill" fraction:-1
                                  left:url.lastPathComponent.stringByDeletingPathExtension
                                 right:[NSString stringWithFormat:@"%+.1f s", self->_delay]
                                  hold:NO];
@@ -670,18 +808,6 @@ static BOOL NXVisible(UIView* v) {
     delays[_subtitleName] = @(_delay);
     [NSUserDefaults.standardUserDefaults setObject:delays forKey:kDelaysKey];
     [NSUserDefaults.standardUserDefaults setDouble:_delay forKey:kLastDelayKey];
-}
-
-- (void)turnOffSubtitles {
-    [_subtitles unload];
-    _subtitleName = nil;
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:kCurrentKey];
-    [NSFileManager.defaultManager removeItemAtURL:[self storeFolder] error:nil];
-    _subtitleView.layer.contents = nil;
-    [self setNetflixSubtitlesHidden:NO];
-    [self refreshPanel];
-    [NXHaptics bump];
-    [_hud showTitle:@"Subtitles off" image:@"captions.bubble" fraction:-1 left:nil right:nil hold:NO];
 }
 
 #pragma mark - Subtitle folder (per-episode auto-load)
@@ -791,6 +917,9 @@ static BOOL NXVisible(UIView* v) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture shouldReceiveTouch:(UITouch*)touch {
+    if (gesture == _netflixPick) {
+        return ![touch.view isDescendantOfView:_panel];  // Netflix's rows, not ours
+    }
     UIView* host = _host;
     if (!host || !_playerLayer || host.window != gesture.view) {
         return NO;
@@ -996,7 +1125,7 @@ static BOOL NXVisible(UIView* v) {
 }
 
 - (void)twoFingerPanned:(UIPanGestureRecognizer*)pan {
-    if (!_subtitles.loaded) {
+    if (![self trackOn]) {
         return;
     }
     switch (pan.state) {
@@ -1049,7 +1178,19 @@ static BOOL NXVisible(UIView* v) {
 
 #pragma mark - Fansub section actions
 
-- (void)panelLoadFile {
+- (void)panelSelectOff {
+    [self setTrackOn:NO];
+    [NXHaptics tick];
+}
+- (void)panelSelectTrack {
+    if (!_subtitles.loaded) {
+        return;
+    }
+    [self setTrackOn:YES];
+    [self selectNetflixOff];
+    [NXHaptics tick];
+}
+- (void)panelImport {
     [self showPicker:NXPickSubtitles];
 }
 - (void)panelChooseFolder {
@@ -1061,12 +1202,6 @@ static BOOL NXVisible(UIView* v) {
 - (void)panelNudgeDelay:(double)step {
     [self nudgeDelay:step];
 }
-- (void)panelToggleNetflix {
-    [self toggleNetflixSubtitles];
-}
-- (void)panelTurnOff {
-    [self turnOffSubtitles];
-}
 - (void)panelShareLog {
     [self shareLog];
 }
@@ -1077,20 +1212,6 @@ static BOOL NXVisible(UIView* v) {
     [self refreshPanel];
     [NXHaptics tick];
     [self showDelayHUD:NO];
-}
-
-- (void)toggleNetflixSubtitles {
-    BOOL show = ![self showNetflixToo];
-    [NSUserDefaults.standardUserDefaults setBool:show forKey:kShowNetflixKey];
-    [self setNetflixSubtitlesHidden:!show];
-    [self refreshPanel];
-    [NXHaptics tick];
-    [_hud showTitle:show ? @"Netflix's subtitles shown" : @"Netflix's subtitles hidden"
-              image:show ? @"eye" : @"eye.slash"
-           fraction:-1
-               left:nil
-              right:nil
-               hold:NO];
 }
 
 - (void)forgetFolder {
@@ -1149,6 +1270,7 @@ static BOOL NXVisible(UIView* v) {
               right:match ? _episode : nil
                hold:NO];
     if (match) {
+        [NSUserDefaults.standardUserDefaults setBool:NO forKey:kOffKey];  // choosing a folder picks its track
         _subtitleName = nil;  // force a reload even if the same name is loaded
         [self autoLoadForEpisode:_episode];
     }
@@ -1190,6 +1312,7 @@ static BOOL NXVisible(UIView* v) {
     NSURL* kept = [store URLByAppendingPathComponent:subtitle.lastPathComponent];
     [fm copyItemAtURL:subtitle toURL:kept error:nil];
     [NSUserDefaults.standardUserDefaults setObject:kept.lastPathComponent forKey:kCurrentKey];
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:kOffKey];  // an imported file is picked
     [self loadURL:kept announce:YES];
 }
 

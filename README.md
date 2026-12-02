@@ -8,15 +8,26 @@ karaoke and fonts look like they do in mpv/Outplayer.
 
 ## Use it
 
-Open Netflix's own **Audio & Subtitles** screen: a **Fansub Subtitles** section sits in
-the Audio column, under the audio list:
+Open Netflix's own **Audio & Subtitles** screen: a **Fansub Subtitles** track list sits in
+the Audio column, under the audio list, and works like a subtitle track:
 
-- **Load File…**: pick an `.ass` / `.srt` / `.vtt` (fansub files with their fonts
-  embedded work as they are; loose font files can be picked in the same go).
-- **Choose Folder…**: pick a folder of episode files once. When Netflix shows `S1:E2`,
-  the file named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
-- **Delay** −0.5 / +0.5 (tap the value to reset), **Show Netflix's Too** (Netflix's own
-  subtitles are hidden while yours are on), **Turn Off**, **Stop Folder**, **Log**.
+```
+Fansub Subtitles
+✓ Off
+  Dragon Maid S01E01        <- your file: tap to switch it on
+  Import Subtitles
+  Folder: Dragon Maid S1 subs   Stop
+  Delay  −0.5  +1.0 s  +0.5      (while the fansub track is on; tap the value to reset)
+```
+
+- Picking the fansub track hides Netflix's subtitles and ticks Netflix's own **Off**.
+  Picking a Netflix language (English, Korean…) switches the fansub track off; the
+  file stays loaded, so one tap brings it back. Netflix's **Off** leaves it on.
+- **Import Subtitles**: an `.ass` / `.srt` / `.vtt` (fansub files with embedded fonts work
+  as they are; loose font files can be picked in the same go). An import is picked.
+- **Folder**: pick a folder of episode files once. When Netflix shows `S1:E2`, the file
+  named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
+- Triple-tap the **Fansub Subtitles** heading to share the debug log.
 
 Gestures on the player (with haptics):
 
@@ -64,4 +75,4 @@ full-screen player is used, so the Home screen's trailers are left alone.
   the view holding the "Audio" and "Subtitles" headings of Netflix's Audio & Subtitles
   screen; the episode comes from its `S1:E2` title.
 
-Debug log: Audio & Subtitles → Fansub Subtitles → Log.
+Debug log: triple-tap the Fansub Subtitles heading.
