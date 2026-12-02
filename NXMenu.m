@@ -111,6 +111,10 @@ static UIColor* NXSecondary(void) {
 @end
 
 @implementation NXMenu {
+    NSTimer* _repeat;             // a held − / + button repeating
+    double _repeatStep;
+    CFTimeInterval _repeatStarted;
+    BOOL _repeatFast;
     UIVisualEffectView* _glass;
     UIScrollView* _scroll;
     UIStackView* _stack;
@@ -206,12 +210,12 @@ static const CGFloat kPadding = 24;
     [_delayValue addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(resetDelay)]];
     [_delayValue.widthAnchor constraintGreaterThanOrEqualToConstant:70].active = YES;
     UIStackView* stepper = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self roundButton:@"minus" action:@selector(earlier)], _delayValue, [self roundButton:@"plus" action:@selector(later)]
+        [self stepButton:@"minus" step:-0.1], _delayValue, [self stepButton:@"plus" step:0.1]
     ]];
     stepper.alignment = UIStackViewAlignmentCenter;
     stepper.spacing = 6;
     _delayRow = [[NXMenuRow alloc] initWithSymbol:@"timer" title:@"Delay" accessory:stepper];
-    _delayRow.detail.text = @"Tap the value to reset";
+    _delayRow.detail.text = @"Tap to reset · hold − / + to repeat";
     _delayRow.detail.hidden = NO;
     [_stack addArrangedSubview:_delayRow];
 
@@ -258,7 +262,7 @@ static const CGFloat kPadding = 24;
     return v;
 }
 
-- (UIButton*)roundButton:(NSString*)symbol action:(SEL)action {
+- (UIButton*)stepButton:(NSString*)symbol step:(double)step {
     UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setImage:NXSymbol(symbol, 17, UIImageSymbolWeightMedium) forState:UIControlStateNormal];
     b.tintColor = UIColor.whiteColor;
@@ -268,7 +272,10 @@ static const CGFloat kPadding = 24;
         [b.widthAnchor constraintEqualToConstant:40],
         [b.heightAnchor constraintEqualToConstant:40],
     ]];
-    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    b.tag = step > 0 ? 1 : -1;
+    [b addTarget:self action:@selector(startRepeat:) forControlEvents:UIControlEventTouchDown];
+    [b addTarget:self action:@selector(stopRepeat)
+        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     return b;
 }
 
@@ -350,11 +357,42 @@ static const CGFloat kPadding = 24;
         }
     });
 }
-- (void)earlier {
-    [self.actions panelNudgeDelay:-0.5];
+// − / +: one 0.1 s step on touch; held, it repeats after 0.4 s every 0.15 s, and
+// every 0.05 s once held for 1.5 s.
+- (void)startRepeat:(UIButton*)sender {
+    [self stopRepeat];
+    _repeatStep = sender.tag * 0.1;
+    _repeatStarted = CACurrentMediaTime();
+    _repeatFast = NO;
+    [self.actions panelNudgeDelay:_repeatStep];
+    _repeat = [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(repeatTick) userInfo:nil repeats:NO];
 }
-- (void)later {
-    [self.actions panelNudgeDelay:0.5];
+- (void)repeatTick {
+    if (!self.window || self.window.hidden || !self.trackOn) {
+        [self stopRepeat];  // the menu closed or the track went off mid-hold
+        return;
+    }
+    [self.actions panelNudgeDelay:_repeatStep];
+    BOOL fast = CACurrentMediaTime() - _repeatStarted >= 1.5;
+    if (_repeat.timeInterval == 0 || fast != _repeatFast) {  // 0: the first, one-shot timer
+        [_repeat invalidate];
+        _repeatFast = fast;
+        _repeat = [NSTimer scheduledTimerWithTimeInterval:fast ? 0.05 : 0.15
+                                                   target:self
+                                                 selector:@selector(repeatTick)
+                                                 userInfo:nil
+                                                  repeats:YES];
+    }
+}
+- (void)stopRepeat {
+    [_repeat invalidate];
+    _repeat = nil;
+}
+- (void)willMoveToWindow:(UIWindow*)window {
+    [super willMoveToWindow:window];
+    if (!window) {
+        [self stopRepeat];
+    }
 }
 - (void)resetDelay {
     [self.actions panelNudgeDelay:NAN];

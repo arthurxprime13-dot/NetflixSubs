@@ -32,7 +32,10 @@ Help ─────────────────────────
   as they are; loose font files can be picked in the same go). An import is switched on.
 - **Episode Folder**: pick a folder of episode files once. When Netflix shows `S1:E2`, the
   file named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
-- **Delay**: ±0.5 s per tap (while the track is on); tap the value to reset.
+- **Delay**: ±0.1 s per tap (while the track is on); hold − / + to repeat, faster after
+  1.5 s; tap the value to reset. Limited to ±30 s.
+- While the fansub is on, Netflix's own subtitles are switched off in the player
+  (AVFoundation) and come back when it is switched off.
 - While the menu is open Netflix's controls are hidden (the picture and subtitles stay).
   Tap outside the menu to close it. Swipes on the player are off while it is open.
 

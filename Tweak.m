@@ -1818,7 +1818,7 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
 }
 
 - (void)nudgeDelay:(double)step {
-    _delay = isnan(step) ? 0 : round((_delay + step) * 10) / 10;
+    _delay = isnan(step) ? 0 : MAX(-30, MIN(30, round((_delay + step) * 10) / 10));
     [self saveDelay];
     [self refreshPanel];
     [NXHaptics tick];
