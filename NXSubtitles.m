@@ -185,6 +185,58 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
     return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 }
 
+#pragma mark Timing and stats
+
+- (int)lineCount {
+    return _track ? _track->n_events : 0;
+}
+
+- (CGSize)playRes {
+    return _track ? CGSizeMake(_track->PlayResX, _track->PlayResY) : CGSizeZero;
+}
+
+- (double)lastLineEnd {
+    long long end = 0;
+    for (int i = 0; _track && i < _track->n_events; i++) {
+        end = MAX(end, _track->events[i].Start + _track->events[i].Duration);
+    }
+    return end / 1000.0;
+}
+
+- (NSArray<NSValue*>*)dialogueTimes {
+    if (!_track) {
+        return @[];
+    }
+    NSRegularExpression* notSpeech =
+        [NSRegularExpression regularExpressionWithPattern:@"sign|song|kara|lyric|\\bop\\b|\\bed\\b|opening|ending|title|note|insert|logo|eyecatch|preview"
+                                                  options:NSRegularExpressionCaseInsensitive
+                                                    error:nil];
+    NSMutableDictionary<NSNumber*, NSValue*>* byStart = [NSMutableDictionary dictionary];
+    for (int i = 0; i < _track->n_events; i++) {
+        ASS_Event* e = &_track->events[i];
+        if (!e->Text || e->Duration <= 0 || e->Duration > 15000) {
+            continue;
+        }
+        NSString* text = [NSString stringWithUTF8String:e->Text] ?: @"";
+        if ([text containsString:@"\\pos("] || [text containsString:@"\\move("] || [text containsString:@"\\k"]) {
+            continue;  // signs and karaoke
+        }
+        if (e->Style >= 0 && e->Style < _track->n_styles && _track->styles[e->Style].Name) {
+            NSString* style = [NSString stringWithUTF8String:_track->styles[e->Style].Name] ?: @"";
+            if ([notSpeech firstMatchInString:style options:0 range:NSMakeRange(0, style.length)]) {
+                continue;
+            }
+        }
+        NSNumber* key = @(e->Start);
+        if (!byStart[key]) {
+            byStart[key] = [NSValue valueWithCGPoint:CGPointMake(e->Start / 1000.0, (e->Start + e->Duration) / 1000.0)];
+        }
+    }
+    return [byStart.allValues sortedArrayUsingComparator:^NSComparisonResult(NSValue* a, NSValue* b) {
+        return a.CGPointValue.x < b.CGPointValue.x ? NSOrderedAscending : NSOrderedDescending;
+    }];
+}
+
 #pragma mark Rendering
 
 - (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels changed:(BOOL*)changed {
@@ -204,7 +256,11 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
     }
     int change = 0;
     long long ms = (long long)llround(seconds * 1000);
+    CFTimeInterval began = CACurrentMediaTime();
     ASS_Image* images = ass_render_frame(_renderer, _track, ms, &change);
+    if (change || resized) {
+        _renderMs = (CACurrentMediaTime() - began) * 1000;
+    }
     if (!change && !resized) {
         return _last ? CGImageRetain(_last) : NULL;  // same picture as last time
     }

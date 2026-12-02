@@ -24,6 +24,8 @@
 - (void)panelNudgeDelay:(double)step;  // NAN resets
 - (void)panelShareLog;
 - (void)panelClose;
+- (void)panelMatchTiming;        // starts, or cancels a running, timing match
+- (void)panelSetStats:(BOOL)on;  // stats for nerds
 @end
 
 // The tweak's Liquid Glass: iOS 26's clear glass with a dark tint (nil before iOS 26).
@@ -37,6 +39,9 @@ UIVisualEffect* NXGlassEffect(void);
 @property (nonatomic) BOOL trackOn;               // the fansub track is selected
 @property (nonatomic) double delay;
 @property (nonatomic, copy) NSString* folderName;  // nil: no folder
+@property (nonatomic) BOOL matching;               // a timing match is running
+@property (nonatomic, copy) NSString* matchStatus; // the match row's detail line
+@property (nonatomic) BOOL statsOn;
 - (void)refresh;
 
 // The menu's size for a width, no taller than maxHeight (it scrolls beyond that).

@@ -34,6 +34,15 @@ Help ─────────────────────────
   file named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
 - **Delay**: ±0.1 s per tap (while the track is on); hold − / + to repeat, faster after
   1.5 s; tap the value to reset. Limited to ±30 s.
+- **Match Netflix Timing**: plays the episode against Netflix's own subtitles (English if
+  there are any), heard but not drawn, for about 1–2 minutes, then lines their start times
+  up with the fansub's spoken lines (signs, songs and karaoke are left out). A confident
+  result sets the delay, and a speed correction if the release drifts over 5+ minutes;
+  the log records the result, the Netflix episode length and the fansub's last line.
+  Tap the row again to stop early.
+- **Stats for Nerds**: a glass panel at the top right with Netflix's resolution and bitrate,
+  dropped frames, buffer, audio / subtitle tracks, and the fansub's delay, speed, libass
+  render time, length and last match.
 - While the fansub is on, Netflix's own subtitles are switched off in the player
   (AVFoundation) and come back when it is switched off.
 - While the menu is open Netflix's controls are hidden (the picture and subtitles stay).

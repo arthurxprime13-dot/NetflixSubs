@@ -124,6 +124,9 @@ static UIColor* NXSecondary(void) {
     UIButton* _folderAccessory;  // a chevron, or "Stop" while a folder is set
     BOOL _confirmingStop;        // "Stop" was tapped once: it now reads "Remove?"
     NXMenuRow* _delayRow;
+    NXMenuRow* _matchRow;
+    UIButton* _matchAccessory;
+    UISwitch* _statsSwitch;
     UILabel* _delayValue;
 }
 
@@ -219,8 +222,27 @@ static const CGFloat kPadding = 24;
     _delayRow.detail.hidden = NO;
     [_stack addArrangedSubview:_delayRow];
 
+    _matchAccessory = [UIButton buttonWithType:UIButtonTypeSystem];
+    _matchAccessory.tintColor = NXSecondary();
+    [_matchAccessory setTitleColor:NXSecondary() forState:UIControlStateNormal];
+    _matchAccessory.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    _matchAccessory.userInteractionEnabled = NO;  // the whole row is the button
+    _matchRow = [[NXMenuRow alloc] initWithSymbol:@"waveform" title:@"Match Netflix Timing" accessory:_matchAccessory];
+    _matchRow.detail.hidden = NO;
+    [_matchRow addTarget:self action:@selector(matchTiming) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:_matchRow];
+
     // Help
     [self addSection:@"Help"];
+    _statsSwitch = [UISwitch new];
+    _statsSwitch.onTintColor = UIColor.systemBlueColor;
+    [_statsSwitch addTarget:self action:@selector(statsSwitched) forControlEvents:UIControlEventValueChanged];
+    NXMenuRow* stats = [[NXMenuRow alloc] initWithSymbol:@"chart.bar.xaxis" title:@"Stats for Nerds" accessory:_statsSwitch];
+    stats.detail.text = @"Netflix stream and fansub timing";
+    stats.detail.hidden = NO;
+    [stats addTarget:self action:@selector(statsRowTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:stats];
+
     NXMenuRow* log = [[NXMenuRow alloc] initWithSymbol:@"doc.text" title:@"Share Debug Log" accessory:[self chevron]];
     [log addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
     [_stack addArrangedSubview:log];
@@ -308,6 +330,16 @@ static const CGFloat kPadding = 24;
     }
     _delayValue.text = [NSString stringWithFormat:@"%+.1f s", self.delay];
     _delayRow.enabled = has && self.trackOn;
+    _matchRow.enabled = has;
+    _matchRow.detail.text = self.matchStatus ?: @"Plays 1–2 min against Netflix's subtitles";
+    if (self.matching) {
+        [_matchAccessory setImage:nil forState:UIControlStateNormal];
+        [_matchAccessory setTitle:@"Stop" forState:UIControlStateNormal];
+    } else {
+        [_matchAccessory setTitle:nil forState:UIControlStateNormal];
+        [_matchAccessory setImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
+    }
+    _statsSwitch.on = self.statsOn;
 }
 
 #pragma mark - Actions
@@ -396,6 +428,20 @@ static const CGFloat kPadding = 24;
 }
 - (void)resetDelay {
     [self.actions panelNudgeDelay:NAN];
+}
+- (void)matchTiming {
+    BOOL starting = !self.matching;
+    [self.actions panelMatchTiming];
+    if (starting) {
+        [self.actions panelClose];  // the episode has to play to be heard
+    }
+}
+- (void)statsSwitched {
+    [self.actions panelSetStats:_statsSwitch.on];
+}
+- (void)statsRowTapped {
+    [_statsSwitch setOn:!_statsSwitch.on animated:YES];
+    [self statsSwitched];
 }
 - (void)shareLog {
     [self.actions panelClose];

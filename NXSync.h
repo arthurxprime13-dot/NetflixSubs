@@ -1,0 +1,23 @@
+//  Timing match between Netflix's own subtitles and a fansub file.
+//
+//  Netflix's cue start times (collected while it plays) are lined up against the
+//  fansub's spoken lines. The result maps player time to fansub time:
+//      fansub time = player time * rate - delay
+//  rate is 1 unless the cues span 5+ minutes and show a steady drift (a release
+//  running at a slightly different speed).
+
+#import <UIKit/UIKit.h>
+
+@interface NXSyncResult : NSObject
+@property (nonatomic) double delay;       // seconds: + shows lines later
+@property (nonatomic) double rate;        // 1 = no drift
+@property (nonatomic) NSUInteger cues;    // Netflix lines heard
+@property (nonatomic) NSUInteger matched; // of those, lined up with a fansub line
+@property (nonatomic) double spread;      // median distance of matched lines after the fit (s)
+@property (nonatomic) BOOL confident;     // enough lines matched, closely enough, to apply
+- (NSString*)summary;
+@end
+
+// netflix: player times of Netflix's cues (CGPoint x = start, y = end).
+// fansub: the file's spoken lines, sorted by start (NXSubtitles -dialogueTimes).
+NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fansub);

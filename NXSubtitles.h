@@ -24,4 +24,13 @@
 
 - (void)unload;
 
+// For timing matching and stats.
+@property (nonatomic, readonly) int lineCount;
+@property (nonatomic, readonly) CGSize playRes;
+@property (nonatomic, readonly) double lastLineEnd;   // seconds
+@property (nonatomic, readonly) double renderMs;      // libass time for the last new frame
+// Start/end (seconds, as CGPoint x/y) of spoken lines: sign, song, karaoke and
+// positioned events are left out; sorted by start, one per start time.
+- (NSArray<NSValue*>*)dialogueTimes;
+
 @end

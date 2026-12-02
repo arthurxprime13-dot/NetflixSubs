@@ -32,6 +32,7 @@
 #import "NXHUD.h"
 #import "NXLog.h"
 #import "NXMenu.h"
+#import "NXSync.h"
 
 static const NSTimeInterval kScanInterval = 0.5;
 static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole screen
@@ -44,6 +45,9 @@ static NSString* const kLastDelayKey = @"NXSubsLastDelay";    // starting delay 
 static NSString* const kCurrentKey = @"NXSubsCurrentName";    // manually loaded file, restored at launch
 static NSString* const kFolderKey = @"NXSubsFolderBookmark";  // folder for per-episode auto-loading
 static NSString* const kOffKey = @"NXSubsTrackOff";  // the fansub track is switched off (file kept)
+static NSString* const kRatesKey = @"NXSubsRates";  // { subtitle file name : speed from a timing match }
+static NSString* const kStatsKey = @"NXSubsStats";  // stats for nerds shown
+static const NSTimeInterval kMatchLimit = 240;      // a timing match gives up after this long
 static NSString* const kHintKey = @"NXSubsHintShown4";
 
 
@@ -163,7 +167,8 @@ typedef NS_ENUM(NSInteger, NXPick) {
 }
 @end
 
-@interface NXController : NSObject <UIGestureRecognizerDelegate, UIDocumentPickerDelegate, NXPanelActions>
+@interface NXController : NSObject <UIGestureRecognizerDelegate, UIDocumentPickerDelegate, NXPanelActions,
+                                    AVPlayerItemLegibleOutputPushDelegate>
 @end
 
 @implementation NXController {
@@ -195,6 +200,21 @@ typedef NS_ENUM(NSInteger, NXPick) {
     __weak AVPlayerItem* _legibleItem;
     AVMediaSelectionOption* _legibleBefore;  // Netflix's choice before the fansub took over
     BOOL _legibleCleared;
+
+    double _rate;  // fansub time = player time * _rate - _delay (1 unless a match found drift)
+
+    // A running timing match: Netflix's own subtitles, heard but not drawn.
+    AVPlayerItemLegibleOutput* _matchOutput;
+    __weak AVPlayerItem* _matchItem;
+    AVMediaSelectionOption* _matchBefore;  // Netflix's selection before the match
+    NSMutableArray<NSValue*>* _matchCues;
+    double _matchCueStart;                 // NAN: no cue showing
+    NSString* _matchLanguage;
+    NSTimer* _matchTimer;
+    NXSyncResult* _lastMatch;
+
+    UIVisualEffectView* _stats;  // stats for nerds
+    UILabel* _statsLabel;
     __weak UIView* _hiddenControls;       // Netflix's controls layer, hidden while the menu is open
     __weak UIView* _hiddenBrightness;     // Netflix's brightness slider, hidden while we swipe it
     NSUInteger _brightnessSwipes;
@@ -240,6 +260,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
         _subtitles = [NXSubtitles new];
         _netflixSubtitleLayers = [NSHashTable weakObjectsHashTable];
         _shifted = [NSHashTable weakObjectsHashTable];
+        _rate = 1;
         _folder = [self openSavedFolder];
         [self restoreSubtitles];
     }
@@ -329,6 +350,10 @@ typedef NS_ENUM(NSInteger, NXPick) {
     }
     [self findNetflixSubtitleLayers];
     [self placeMenuButton];
+    if (_matchOutput && self.player.currentItem != _matchItem) {
+        [self finishMatch:@"the episode changed"];
+    }
+    [self updateStats];
 }
 
 // The real player is a landscape screen filled edge to edge in one direction (a 16:9
@@ -441,6 +466,10 @@ typedef NS_ENUM(NSInteger, NXPick) {
     _hiddenBrightness.hidden = NO;
     _hiddenBrightness = nil;
     [self showNetflixControls];
+    if (_matchOutput) {
+        [self finishMatch:@"the player closed"];
+    }
+    [_stats removeFromSuperview];
     _legibleItem = nil;
     _legibleBefore = nil;
     _legibleCleared = NO;
@@ -691,6 +720,11 @@ static UIView* NXControllerViewHolding(UIView* view) {
     _menu.trackOn = [self trackOn];
     _menu.delay = _delay;
     _menu.folderName = _folder.lastPathComponent;
+    _menu.matching = _matchOutput != nil;
+    _menu.matchStatus = _matchOutput
+                            ? [NSString stringWithFormat:@"Listening… %lu lines", (unsigned long)_matchCues.count]
+                            : (_lastMatch ? [NSString stringWithFormat:@"Last: %@", [_lastMatch summary]] : nil);
+    _menu.statsOn = [NSUserDefaults.standardUserDefaults boolForKey:kStatsKey];
     [_menu refresh];
 }
 
@@ -729,7 +763,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
 // may pick a subtitle again by itself.
 - (void)applyNetflixSubtitleSelection {
     AVPlayerItem* item = self.player.currentItem;
-    if (!item) {
+    if (!item || _matchOutput) {  // a timing match is listening to Netflix's subtitles
         return;
     }
     if (item != _legibleItem) {
@@ -881,7 +915,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     [CATransaction setDisableActions:YES];
     [self mirrorMenuButton];
     if (_frame % 6 == 0) {
-        [self setNetflixSubtitlesHidden:[self trackOn]];
+        [self setNetflixSubtitlesHidden:[self trackOn] || _matchOutput != nil];
         [self applyNetflixSubtitleSelection];
     }
     [self drawSubtitles:playerLayer host:host];
@@ -917,7 +951,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     CGFloat scale = MIN(UIScreen.mainScreen.scale, kMaxRenderScale);
     CGSize pixels = CGSizeMake(floor(frame.size.width * scale), floor(frame.size.height * scale));
     BOOL changed = NO;
-    CGImageRef image = [_subtitles copyImageAt:now - _delay pixels:pixels changed:&changed];
+    CGImageRef image = [_subtitles copyImageAt:now * _rate - _delay pixels:pixels changed:&changed];
     if (changed) {
         _subtitleView.layer.contents = (__bridge id)image;
     }
@@ -969,6 +1003,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
             [old unload];
             self->_subtitleName = url.lastPathComponent;
             self->_delay = [self savedDelayFor:self->_subtitleName];
+            self->_rate = [self savedRateFor:self->_subtitleName];
             self->_subtitleView.layer.contents = nil;
             [self setNetflixSubtitlesHidden:[self trackOn]];
             [self refreshPanel];
@@ -991,6 +1026,11 @@ static UIView* NXControllerViewHolding(UIView* view) {
     return saved ? saved.doubleValue : [NSUserDefaults.standardUserDefaults doubleForKey:kLastDelayKey];
 }
 
+- (double)savedRateFor:(NSString*)name {
+    NSNumber* saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:kRatesKey][name];
+    return saved.doubleValue > 0.9 && saved.doubleValue < 1.1 ? saved.doubleValue : 1;
+}
+
 - (void)saveDelay {
     if (!_subtitleName) {
         return;
@@ -999,6 +1039,10 @@ static UIView* NXControllerViewHolding(UIView* view) {
         [[NSUserDefaults.standardUserDefaults dictionaryForKey:kDelaysKey] mutableCopy] ?: [NSMutableDictionary dictionary];
     delays[_subtitleName] = @(_delay);
     [NSUserDefaults.standardUserDefaults setObject:delays forKey:kDelaysKey];
+    NSMutableDictionary* rates =
+        [[NSUserDefaults.standardUserDefaults dictionaryForKey:kRatesKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    rates[_subtitleName] = @(_rate);
+    [NSUserDefaults.standardUserDefaults setObject:rates forKey:kRatesKey];
     [NSUserDefaults.standardUserDefaults setDouble:_delay forKey:kLastDelayKey];
 }
 
@@ -1785,6 +1829,249 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         }];
 }
 
+#pragma mark - Timing match against Netflix's own subtitles
+
+// Turns on Netflix's own subtitles (English if it has them) without drawing them,
+// collects when each line starts while the episode plays, and lines those times up
+// with the fansub's spoken lines (NXMatchTimings). A confident result becomes the
+// delay (and speed, for a drifting release).
+- (void)startMatch {
+    AVPlayerItem* item = self.player.currentItem;
+    if (!item || !_subtitles.loaded) {
+        [NXHaptics failure];
+        [_hud showTitle:@"Nothing to match" image:@"waveform" fraction:-1 left:@"Play an episode with a file loaded" right:nil hold:NO];
+        return;
+    }
+    AVAsset* asset = item.asset;
+    AVMediaSelectionGroup* group =
+        [asset statusOfValueForKey:@"availableMediaCharacteristicsWithMediaSelectionOptions" error:nil] == AVKeyValueStatusLoaded
+            ? [asset mediaSelectionGroupForMediaCharacteristic:AVMediaCharacteristicLegible]
+            : nil;
+    NSArray* full = [AVMediaSelectionGroup mediaSelectionOptionsFromArray:group.options ?: @[]
+                                                withoutMediaCharacteristics:@[ AVMediaCharacteristicContainsOnlyForcedSubtitles ]];
+    AVMediaSelectionOption* option =
+        [AVMediaSelectionGroup mediaSelectionOptionsFromArray:full filteredAndSortedAccordingToPreferredLanguages:@[ @"en" ]].firstObject
+            ?: full.firstObject;
+    if (!option) {
+        [NXHaptics failure];
+        [_hud showTitle:@"No Netflix subtitles" image:@"waveform" fraction:-1 left:@"to match against" right:nil hold:NO];
+        NXLog(@"timing match: this episode has no Netflix subtitles");
+        return;
+    }
+    _matchItem = item;
+    _matchBefore = [item.currentMediaSelection selectedMediaOptionInMediaSelectionGroup:group];
+    _matchCues = [NSMutableArray array];
+    _matchCueStart = NAN;
+    _matchLanguage = option.displayName;
+    _matchOutput = [[AVPlayerItemLegibleOutput alloc] initWithMediaSubtypesForNativeRepresentation:@[]];
+    _matchOutput.suppressesPlayerRendering = YES;  // heard, not drawn
+    [_matchOutput setDelegate:self queue:dispatch_get_main_queue()];
+    [item addOutput:_matchOutput];
+    [item selectMediaOption:option inMediaSelectionGroup:group];
+    _matchTimer = [NSTimer scheduledTimerWithTimeInterval:kMatchLimit
+                                                   target:self
+                                                 selector:@selector(matchTimedOut)
+                                                 userInfo:nil
+                                                  repeats:NO];
+    if (self.player.rate == 0) {
+        [self.player play];
+    }
+    NXLog(@"timing match: listening to Netflix's %@ subtitles", _matchLanguage);
+    [NXHaptics tick];
+    [_hud showTitle:@"Matching timing" image:@"waveform" fraction:-1 left:@"Keep watching…" right:nil hold:YES];
+    [self refreshPanel];
+}
+
+- (void)legibleOutput:(AVPlayerItemLegibleOutput*)output
+    didOutputAttributedStrings:(NSArray<NSAttributedString*>*)strings
+           nativeSampleBuffers:(NSArray*)nativeSamples
+                   forItemTime:(CMTime)itemTime {
+    if (output != _matchOutput) {
+        return;
+    }
+    double t = CMTimeGetSeconds(itemTime);
+    if (!isfinite(t)) {
+        return;
+    }
+    NSString* text = [[strings valueForKey:@"string"] componentsJoinedByString:@" "];
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!isnan(_matchCueStart)) {  // the line showing until now ends here
+        [_matchCues addObject:[NSValue valueWithCGPoint:CGPointMake(_matchCueStart, t)]];
+        _matchCueStart = NAN;
+        [self matchProgress];
+    }
+    if (text.length) {
+        _matchCueStart = t;
+    }
+}
+
+- (void)matchProgress {
+    NSUInteger count = _matchCues.count;
+    [_hud showTitle:@"Matching timing"
+              image:@"waveform"
+           fraction:MIN(1, count / 20.0)
+               left:[NSString stringWithFormat:@"%lu lines heard", (unsigned long)count]
+              right:_matchLanguage
+               hold:YES];
+    [self refreshPanel];
+    if (count < 12) {
+        return;
+    }
+    NXSyncResult* result = NXMatchTimings(_matchCues, [_subtitles dialogueTimes]);
+    double span = _matchCues.lastObject.CGPointValue.x - _matchCues.firstObject.CGPointValue.x;
+    if (result.confident && (count >= 20 || span >= 90)) {
+        [self finishMatch:nil];
+    }
+}
+
+- (void)matchTimedOut {
+    [self finishMatch:@"time limit"];
+}
+
+// reason nil: finished normally. Applies the result only when confident.
+- (void)finishMatch:(NSString*)reason {
+    AVPlayerItemLegibleOutput* output = _matchOutput;
+    if (!output) {
+        return;
+    }
+    _matchOutput = nil;
+    [_matchTimer invalidate];
+    _matchTimer = nil;
+    AVPlayerItem* item = _matchItem;
+    if (item) {
+        [item removeOutput:output];
+        AVMediaSelectionGroup* group = [item.asset mediaSelectionGroupForMediaCharacteristic:AVMediaCharacteristicLegible];
+        if (group) {
+            [item selectMediaOption:[self trackOn] ? nil : _matchBefore inMediaSelectionGroup:group];
+        }
+    }
+    NXSyncResult* result = NXMatchTimings(_matchCues, [_subtitles dialogueTimes]);
+    _lastMatch = result;
+    double duration = [self duration];
+    NXLog(@"timing match (%@, %@ subtitles): %@; Netflix episode %@, fansub's last line %@", reason ?: @"done",
+          _matchLanguage, [result summary], NXTime(duration), NXTime(_subtitles.lastLineEnd));
+    if (_matchCues.count) {
+        NSMutableArray* firsts = [NSMutableArray array];
+        for (NSValue* cue in [_matchCues subarrayWithRange:NSMakeRange(0, MIN(_matchCues.count, 5))]) {
+            [firsts addObject:NXTime(cue.CGPointValue.x)];
+        }
+        NXLog(@"timing match: first Netflix lines at %@", [firsts componentsJoinedByString:@", "]);
+    }
+    if (result.confident) {
+        _delay = result.delay;
+        _rate = result.rate;
+        [self saveDelay];
+        [NXHaptics success];
+        [_hud showTitle:@"Timing matched"
+                  image:@"checkmark.circle.fill"
+               fraction:-1
+                   left:[NSString stringWithFormat:@"delay %+.2f s%@", _delay,
+                                                   fabs(_rate - 1) > 1e-6 ? [NSString stringWithFormat:@" · speed %+.0f ppm", (_rate - 1) * 1e6] : @""]
+                  right:[NSString stringWithFormat:@"%lu/%lu lines", (unsigned long)result.matched, (unsigned long)result.cues]
+                   hold:NO];
+    } else {
+        [NXHaptics failure];
+        [_hud showTitle:@"Couldn't match timing"
+                  image:@"exclamationmark.triangle.fill"
+               fraction:-1
+                   left:[NSString stringWithFormat:@"%lu of %lu lines lined up", (unsigned long)result.matched, (unsigned long)result.cues]
+                  right:nil
+                   hold:NO];
+    }
+    _matchCues = nil;
+    [self refreshPanel];
+}
+
+#pragma mark - Stats for nerds
+
+static NSString* NXMbps(double bits) {
+    return bits > 0 ? [NSString stringWithFormat:@"%.1f Mbps", bits / 1e6] : @"–";
+}
+
+- (NSString*)statsText {
+    AVPlayer* player = self.player;
+    AVPlayerItem* item = player.currentItem;
+    NSMutableArray<NSString*>* lines = [NSMutableArray array];
+    AVPlayerItemAccessLogEvent* access = item.accessLog.events.lastObject;
+    CGSize size = item.presentationSize;
+    [lines addObject:[NSString stringWithFormat:@"Video     %.0fx%.0f  %@ (stream %@)", size.width, size.height,
+                                                NXMbps(access.observedBitrate), NXMbps(access.indicatedBitrate)]];
+    [lines addObject:[NSString stringWithFormat:@"Frames    %ld dropped  %ld stalls", (long)MAX(access.numberOfDroppedVideoFrames, 0),
+                                                (long)MAX(access.numberOfStalls, 0)]];
+    double now = CMTimeGetSeconds(player.currentTime);
+    double ahead = 0;
+    for (NSValue* range in item.loadedTimeRanges) {
+        CMTimeRange r = range.CMTimeRangeValue;
+        double start = CMTimeGetSeconds(r.start), end = start + CMTimeGetSeconds(r.duration);
+        if (now >= start - 0.5 && now <= end) {
+            ahead = end - now;
+        }
+    }
+    [lines addObject:[NSString stringWithFormat:@"Time      %@ / %@  ×%.2f  buffer %.0f s", NXTime(now), NXTime([self duration]),
+                                                player.rate, ahead]];
+    AVAsset* asset = item.asset;
+    BOOL loaded = [asset statusOfValueForKey:@"availableMediaCharacteristicsWithMediaSelectionOptions" error:nil] == AVKeyValueStatusLoaded;
+    AVMediaSelectionGroup* audible = loaded ? [asset mediaSelectionGroupForMediaCharacteristic:AVMediaCharacteristicAudible] : nil;
+    AVMediaSelectionGroup* legible = loaded ? [asset mediaSelectionGroupForMediaCharacteristic:AVMediaCharacteristicLegible] : nil;
+    AVMediaSelectionOption* audio = audible ? [item.currentMediaSelection selectedMediaOptionInMediaSelectionGroup:audible] : nil;
+    AVMediaSelectionOption* subs = legible ? [item.currentMediaSelection selectedMediaOptionInMediaSelectionGroup:legible] : nil;
+    [lines addObject:[NSString stringWithFormat:@"Netflix   audio %@  subtitles %@", audio.displayName ?: @"–",
+                                                subs.displayName ?: @"off"]];
+    if (_subtitles.loaded) {
+        CGSize res = _subtitles.playRes;
+        [lines addObject:[NSString stringWithFormat:@"Fansub    %@", _subtitleName.stringByDeletingPathExtension]];
+        [lines addObject:[NSString stringWithFormat:@"          %d lines  PlayRes %.0fx%.0f  %@", _subtitles.lineCount,
+                                                    res.width, res.height, [self trackOn] ? @"on" : @"off"]];
+        [lines addObject:[NSString stringWithFormat:@"Timing    delay %+.2f s  speed %+.0f ppm  libass %.1f ms", _delay,
+                                                    (_rate - 1) * 1e6, _subtitles.renderMs]];
+        [lines addObject:[NSString stringWithFormat:@"Length    Netflix %@  fansub last line %@", NXTime([self duration]),
+                                                    NXTime(_subtitles.lastLineEnd)]];
+    } else {
+        [lines addObject:@"Fansub    none loaded"];
+    }
+    [lines addObject:[NSString stringWithFormat:@"Match     %@",
+                                                _matchOutput ? [NSString stringWithFormat:@"listening, %lu lines", (unsigned long)_matchCues.count]
+                                                             : (_lastMatch ? [_lastMatch summary] : @"not run")]];
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+// A small glass panel at the top right, under Netflix's top bar.
+- (void)updateStats {
+    UIWindow* window = _host.window;
+    BOOL show = window && _playerLayer && [NSUserDefaults.standardUserDefaults boolForKey:kStatsKey];
+    if (!show) {
+        [_stats removeFromSuperview];
+        return;
+    }
+    if (!_stats) {
+        UIVisualEffect* glass = NXGlassEffect();
+        _stats = [[UIVisualEffectView alloc] initWithEffect:glass];
+        if (!glass) {
+            _stats.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.78];
+        }
+        _stats.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        _stats.userInteractionEnabled = NO;
+        _stats.layer.cornerRadius = 16;
+        _stats.layer.cornerCurve = kCACornerCurveContinuous;
+        _stats.clipsToBounds = YES;
+        _statsLabel = [UILabel new];
+        _statsLabel.numberOfLines = 0;
+        _statsLabel.textColor = UIColor.whiteColor;
+        _statsLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
+        [_stats.contentView addSubview:_statsLabel];
+    }
+    if (_stats.superview != window) {
+        [window addSubview:_stats];
+    }
+    _statsLabel.text = [self statsText];
+    CGSize text = [_statsLabel sizeThatFits:CGSizeMake(window.bounds.size.width * 0.5, CGFLOAT_MAX)];
+    UIEdgeInsets safe = window.safeAreaInsets;
+    CGFloat width = text.width + 24, height = text.height + 16;
+    _stats.frame = CGRectMake(window.bounds.size.width - MAX(safe.right, 16) - width, MAX(safe.top, 12) + 64, width, height);
+    _statsLabel.frame = CGRectMake(12, 8, text.width, text.height);
+    [window bringSubviewToFront:_stats];
+}
+
 #pragma mark - Fansub section actions
 
 - (void)panelSelectOff {
@@ -1813,12 +2100,29 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
 - (void)panelShareLog {
     [self shareLog];
 }
+- (void)panelMatchTiming {
+    if (_matchOutput) {
+        [self finishMatch:@"stopped"];
+    } else {
+        [self startMatch];
+    }
+}
+- (void)panelSetStats:(BOOL)on {
+    [NSUserDefaults.standardUserDefaults setBool:on forKey:kStatsKey];
+    [NXHaptics tick];
+    [self updateStats];
+}
 - (void)panelClose {
     [self closeMenu];
 }
 
 - (void)nudgeDelay:(double)step {
-    _delay = isnan(step) ? 0 : MAX(-30, MIN(30, round((_delay + step) * 10) / 10));
+    if (isnan(step)) {
+        _delay = 0;
+        _rate = 1;
+    } else {
+        _delay = MAX(-30, MIN(30, round((_delay + step) * 10) / 10));
+    }
     [self saveDelay];
     [self refreshPanel];
     [NXHaptics tick];
