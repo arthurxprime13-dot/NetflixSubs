@@ -1030,7 +1030,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
                 [NXHaptics success];
                 [self->_hud showTitle:[self trackOn] ? @"Subtitles on" : @"Subtitles loaded" image:@"captions.bubble.fill" fraction:-1
                                  left:url.lastPathComponent.stringByDeletingPathExtension
-                                right:[NSString stringWithFormat:@"%+.1f s", self->_delay]
+                                right:[NSString stringWithFormat:@"%+.2f s", self->_delay]
                                  hold:NO];
             }
         });
@@ -1668,7 +1668,7 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
 }
 
 - (void)showDelayHUD:(BOOL)hold {
-    [_hud showTitle:[NSString stringWithFormat:@"%+.1f s", _delay]
+    [_hud showTitle:[NSString stringWithFormat:@"%+.2f s", _delay]
               image:@"captions.bubble.fill"
            fraction:-1
                left:_delay > 0 ? @"Subtitles later" : (_delay < 0 ? @"Subtitles earlier" : @"As in the file")
@@ -2321,6 +2321,79 @@ static NSString* NXMbps(double bits) {
 - (void)panelShareLog {
     [self shareLog];
 }
+// Frame stepping while paused: Apple's frame step when the stream allows it,
+// otherwise an exact seek of one frame.
+- (void)panelStepFrame:(NSInteger)count {
+    AVPlayer* player = self.player;
+    AVPlayerItem* item = player.currentItem;
+    if (!item) {
+        return;
+    }
+    [player pause];
+    if ((count > 0 && item.canStepForward) || (count < 0 && item.canStepBackward)) {
+        [item stepByCount:count];
+    } else {
+        double fps = 24000.0 / 1001;
+        for (AVPlayerItemTrack* track in item.tracks) {
+            if ([track.assetTrack.mediaType isEqualToString:AVMediaTypeVideo] && track.assetTrack.nominalFrameRate > 1) {
+                fps = track.assetTrack.nominalFrameRate;
+            }
+        }
+        CMTime target = CMTimeAdd(player.currentTime, CMTimeMakeWithSeconds(count / fps, 240000));
+        [player seekToTime:target toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    }
+    [NXHaptics tick];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        double now = CMTimeGetSeconds(self.player.currentTime);
+        [self->_hud showTitle:[NSString stringWithFormat:@"%@.%03d", NXTime(floor(now)), (int)((now - floor(now)) * 1000)]
+                        image:count > 0 ? @"forward.frame" : @"backward.frame"
+                     fraction:-1
+                         left:@"frame"
+                        right:nil
+                         hold:NO];
+    });
+}
+
+// The sign (or line) starting nearest this moment in the file is made to start on
+// the frame showing now: delay = player time * rate - its start. Signs are timed to
+// the BD's shot changes, which can sit a few frames apart from Netflix's master.
+- (void)panelAlignToFrame {
+    AVPlayer* player = self.player;
+    if (!player.currentItem || !_subtitles.loaded) {
+        [NXHaptics failure];
+        return;
+    }
+    [player pause];
+    double now = CMTimeGetSeconds(player.currentTime);
+    if (!isfinite(now)) {
+        return;
+    }
+    double mapped = now * _rate - _delay;
+    NSDictionary* event = [_subtitles eventStartingNear:mapped within:3];
+    if (!event) {
+        [NXHaptics failure];
+        [_hud showTitle:@"Nothing starts near here" image:@"scope" fraction:-1 left:@"within 3 s of this frame" right:nil hold:NO];
+        return;
+    }
+    double start = [event[@"start"] doubleValue];
+    double before = _delay;
+    // 5 ms past its start, so the event is on at this frame and off on the one before.
+    _delay = round((now * _rate - start - 0.005) * 1000) / 1000;
+    [self saveDelay];
+    [self refreshPanel];
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:kOffKey];
+    [self setTrackOn:YES];
+    [NXHaptics success];
+    NXLog(@"aligned \"%@\" (%@ at %.3f s in the file) to the frame at %.3f s: delay %+.3f s (was %+.3f s)", event[@"label"],
+          [event[@"sign"] boolValue] ? @"sign" : @"line", start, now, _delay, before);
+    [_hud showTitle:[NSString stringWithFormat:@"Aligned: %@", event[@"label"]]
+              image:@"scope"
+           fraction:-1
+               left:[NSString stringWithFormat:@"delay %+.2f s", _delay]
+              right:[NSString stringWithFormat:@"was %+.2f s", before]
+               hold:NO];
+}
+
 - (void)panelMatchTiming {
     if (_matchOutput) {
         [self finishMatch:@"stopped"];
@@ -2342,7 +2415,7 @@ static NSString* NXMbps(double bits) {
         _delay = 0;
         _rate = 1;
     } else {
-        _delay = MAX(-30, MIN(30, round((_delay + step) * 10) / 10));
+        _delay = MAX(-30, MIN(30, round((_delay + step) * 1000) / 1000));
     }
     [self saveDelay];
     [self refreshPanel];

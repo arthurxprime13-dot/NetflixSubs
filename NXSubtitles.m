@@ -237,6 +237,41 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
     }];
 }
 
+- (NSDictionary*)eventStartingNear:(double)seconds within:(double)window {
+    if (!_track) {
+        return nil;
+    }
+    NSRegularExpression* tags = [NSRegularExpression regularExpressionWithPattern:@"\\{[^}]*\\}" options:0 error:nil];
+    NSDictionary* best = nil;
+    double bestScore = INFINITY;
+    for (int i = 0; i < _track->n_events; i++) {
+        ASS_Event* e = &_track->events[i];
+        double start = e->Start / 1000.0;
+        double distance = fabs(start - seconds);
+        if (distance > window || !e->Text) {
+            continue;
+        }
+        NSString* text = [NSString stringWithUTF8String:e->Text] ?: @"";
+        NSString* style = e->Style >= 0 && e->Style < _track->n_styles && _track->styles[e->Style].Name
+                              ? [NSString stringWithUTF8String:_track->styles[e->Style].Name] ?: @""
+                              : @"";
+        BOOL sign = [text containsString:@"\\pos("] || [text containsString:@"\\move("] ||
+                    [style rangeOfString:@"sign" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        NSString* plain = [tags stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
+        plain = [[plain stringByReplacingOccurrencesOfString:@"\\N" withString:@" "]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        BOOL drawing = [plain hasPrefix:@"m "];  // a vector shape, not words
+        // Prefer signs (1 s head start), then events with words over shapes.
+        double score = distance - (sign ? 1.0 : 0) + (drawing ? 0.5 : 0);
+        if (score < bestScore) {
+            bestScore = score;
+            NSString* label = drawing ? @"a sign" : (plain.length > 32 ? [[plain substringToIndex:31] stringByAppendingString:@"…"] : plain);
+            best = @{ @"start" : @(start), @"label" : label.length ? label : @"a sign", @"sign" : @(sign) };
+        }
+    }
+    return best;
+}
+
 #pragma mark Rendering
 
 - (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels changed:(BOOL*)changed {

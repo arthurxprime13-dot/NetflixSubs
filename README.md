@@ -40,8 +40,12 @@ Help ─────────────────────────
   shares a word with theirs.
 - If a file's last line runs over a minute past the Netflix episode's end, a warning
   shows: it is probably another cut, season or show.
-- **Delay**: ±0.1 s per tap (while the track is on); hold − / + to repeat, faster after
-  1.5 s; tap the value to reset. Limited to ±30 s.
+- **Delay**: one frame (1/23.976 s) per tap (while the track is on); hold − / + to repeat,
+  faster after 1.5 s; tap the value to reset. Shown to the hundredth. Limited to ±30 s.
+- **Align to This Frame**: pause where a sign first appears (◀ ▶ step one frame) and tap
+  the row: the sign (or line) starting nearest that moment in the file starts on exactly
+  that frame. For signs timed to a BD shot change that sits a few frames apart from
+  Netflix's master, which a dialogue-based match cannot see.
 - **Match Netflix Timing**: plays the episode against Netflix's own subtitles (English if
   there are any), heard but not drawn, for about 1–2 minutes, then lines their start times
   up with the fansub's spoken lines (signs, songs and karaoke are left out). A confident

@@ -33,4 +33,9 @@
 // positioned events are left out; sorted by start, one per start time.
 - (NSArray<NSValue*>*)dialogueTimes;
 
+// The event (sign or line) starting nearest to `seconds`, within `window` seconds;
+// signs (positioned / moving events or sign styles) are preferred over dialogue.
+// Keys: start (NSNumber, seconds), label (short text), sign (BOOL NSNumber). nil if none.
+- (NSDictionary*)eventStartingNear:(double)seconds within:(double)window;
+
 @end

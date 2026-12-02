@@ -24,7 +24,9 @@
 - (void)panelNudgeDelay:(double)step;  // NAN resets
 - (void)panelShareLog;
 - (void)panelClose;
-- (void)panelMatchTiming;        // starts, or cancels a running, timing match
+- (void)panelMatchTiming;
+- (void)panelAlignToFrame;                 // the nearest sign / line starts on this frame
+- (void)panelStepFrame:(NSInteger)count;   // pause and move one frame back (-1) / forward (+1)        // starts, or cancels a running, timing match
 - (void)panelSetStats:(BOOL)on;  // stats for nerds
 @end
 

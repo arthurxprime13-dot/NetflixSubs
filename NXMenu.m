@@ -125,12 +125,14 @@ static UIColor* NXSecondary(void) {
     BOOL _confirmingStop;        // "Stop" was tapped once: it now reads "Remove?"
     NXMenuRow* _delayRow;
     NXMenuRow* _matchRow;
+    NXMenuRow* _alignRow;
     UIButton* _matchAccessory;
     UISwitch* _statsSwitch;
     UILabel* _delayValue;
 }
 
 static const CGFloat kPadding = 24;
+static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -213,7 +215,7 @@ static const CGFloat kPadding = 24;
     [_delayValue addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(resetDelay)]];
     [_delayValue.widthAnchor constraintGreaterThanOrEqualToConstant:70].active = YES;
     UIStackView* stepper = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self stepButton:@"minus" step:-0.1], _delayValue, [self stepButton:@"plus" step:0.1]
+        [self stepButton:@"minus" step:-1], _delayValue, [self stepButton:@"plus" step:1]
     ]];
     stepper.alignment = UIStackViewAlignmentCenter;
     stepper.spacing = 6;
@@ -231,6 +233,17 @@ static const CGFloat kPadding = 24;
     _matchRow.detail.hidden = NO;
     [_matchRow addTarget:self action:@selector(matchTiming) forControlEvents:UIControlEventTouchUpInside];
     [_stack addArrangedSubview:_matchRow];
+
+    UIStackView* frames = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self frameButton:@"backward.frame" fallback:@"chevron.left" count:-1],
+        [self frameButton:@"forward.frame" fallback:@"chevron.right" count:1]
+    ]];
+    frames.spacing = 6;
+    _alignRow = [[NXMenuRow alloc] initWithSymbol:@"scope" title:@"Align to This Frame" accessory:frames];
+    _alignRow.detail.text = @"Pause where a sign appears, then tap";
+    _alignRow.detail.hidden = NO;
+    [_alignRow addTarget:self action:@selector(alignToFrame) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:_alignRow];
 
     // Help
     [self addSection:@"Help"];
@@ -335,7 +348,8 @@ static const CGFloat kPadding = 24;
         [_folderAccessory setTitle:nil forState:UIControlStateNormal];
         [_folderAccessory setImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
     }
-    _delayValue.text = [NSString stringWithFormat:@"%+.1f s", self.delay];
+    _delayValue.text = [NSString stringWithFormat:@"%+.2f s", self.delay];
+    _alignRow.enabled = has;
     _delayRow.enabled = has && self.trackOn;
     _matchRow.enabled = has;
     _matchRow.detail.text = self.matchStatus ?: @"Plays 1–2 min against Netflix's subtitles";
@@ -400,7 +414,7 @@ static const CGFloat kPadding = 24;
 // every 0.05 s once held for 1.5 s.
 - (void)startRepeat:(UIButton*)sender {
     [self stopRepeat];
-    _repeatStep = sender.tag * 0.1;
+    _repeatStep = sender.tag * kFrame;  // one frame per step
     _repeatStarted = CACurrentMediaTime();
     _repeatFast = NO;
     [self.actions panelNudgeDelay:_repeatStep];
@@ -435,6 +449,27 @@ static const CGFloat kPadding = 24;
 }
 - (void)resetDelay {
     [self.actions panelNudgeDelay:NAN];
+}
+- (UIButton*)frameButton:(NSString*)symbol fallback:(NSString*)fallback count:(NSInteger)count {
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage* image = NXSymbol(symbol, 17, UIImageSymbolWeightMedium) ?: NXSymbol(fallback, 17, UIImageSymbolWeightMedium);
+    [b setImage:image forState:UIControlStateNormal];
+    b.tintColor = UIColor.whiteColor;
+    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
+    b.layer.cornerRadius = 20;
+    b.tag = count;
+    [NSLayoutConstraint activateConstraints:@[
+        [b.widthAnchor constraintEqualToConstant:40],
+        [b.heightAnchor constraintEqualToConstant:40],
+    ]];
+    [b addTarget:self action:@selector(stepFrame:) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+- (void)stepFrame:(UIButton*)sender {
+    [self.actions panelStepFrame:sender.tag];
+}
+- (void)alignToFrame {
+    [self.actions panelAlignToFrame];
 }
 - (void)matchTiming {
     BOOL starting = !self.matching;
