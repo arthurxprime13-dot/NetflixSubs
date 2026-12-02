@@ -26,6 +26,9 @@
 - (void)panelClose;
 @end
 
+// The tweak's Liquid Glass: iOS 26's clear glass with a dark tint (nil before iOS 26).
+UIVisualEffect* NXGlassEffect(void);
+
 @interface NXMenu : UIView
 @property (nonatomic, weak) id<NXPanelActions> actions;
 

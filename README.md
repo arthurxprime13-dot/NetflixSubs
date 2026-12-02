@@ -17,7 +17,7 @@ Subtitles ───────────────────────�
 [cc]  Fansub Track                (switch)
       Dragon Maid S01E01
 [↓]   Import Subtitles                  ›
-[📁]  Episode Folder                 Stop
+[📁]  Episode Folder                 Stop   (tap twice: Stop, Remove?)
       Dragon Maid S1 subs
 Timing ──────────────────────────────
 [⏱]  Delay                (−) +1.0 s (+)
@@ -35,13 +35,14 @@ Help ─────────────────────────
 - **Delay**: ±0.5 s per tap (while the track is on); tap the value to reset.
 - Tap outside the menu to close it. Swipes on the player are off while it is open.
 
-Gestures on the player (with haptics):
+Gestures on the player (with haptics). The edge strips are the outer 17 % of the
+screen width on each side; the swipe HUD uses the same Liquid Glass as the menu.
 
 | Gesture | Action |
 | --- | --- |
 | Swipe left / right | Seek, with Outplayer's seek HUD (tick every 10 s, bump at the ends) |
-| Swipe up / down, right side | Volume (tick every 1 %) |
-| Swipe up / down, left side | Brightness (tick every 1 %) |
+| Swipe up / down, right edge strip | Volume (tick every 1 %) |
+| Swipe up / down, left edge strip | Brightness (tick every 1 %); Netflix's own brightness pop-up is hidden meanwhile |
 | Tap and hold | 2× speed while held |
 | Two-finger tap | Play / pause (haptic only) |
 | Two-finger swipe left / right | Subtitle delay (0.1 s per 10 pt; + shows lines later) |

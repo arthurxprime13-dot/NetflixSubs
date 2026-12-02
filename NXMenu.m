@@ -4,7 +4,7 @@
 // Liquid Glass (iOS 26's UIGlassEffect) in its clear style: the most see-through
 // one, with little blur and no colour boost, darkened just enough for white text.
 // Looked up at run time because the build SDK predates it. nil before iOS 26.
-static UIVisualEffect* NXGlassEffect(void) {
+UIVisualEffect* NXGlassEffect(void) {
     Class glass = NSClassFromString(@"UIGlassEffect");
     SEL make = NSSelectorFromString(@"effectWithStyle:");
     if (!glass || ![glass respondsToSelector:make]) {
@@ -118,6 +118,7 @@ static UIColor* NXSecondary(void) {
     UISwitch* _trackSwitch;
     NXMenuRow* _folder;
     UIButton* _folderAccessory;  // a chevron, or "Stop" while a folder is set
+    BOOL _confirmingStop;        // "Stop" was tapped once: it now reads "Remove?"
     NXMenuRow* _delayRow;
     UILabel* _delayValue;
 }
@@ -287,9 +288,13 @@ static const CGFloat kPadding = 24;
     _track.detail.text = has ? self.trackName.stringByDeletingPathExtension : @"No file loaded";
     _track.detail.hidden = NO;
     _folder.detail.text = self.folderName ?: @"Loads each episode's file by itself";
+    if (!self.folderName) {
+        _confirmingStop = NO;
+    }
     if (self.folderName) {
         [_folderAccessory setImage:nil forState:UIControlStateNormal];
-        [_folderAccessory setTitle:@"Stop" forState:UIControlStateNormal];
+        [_folderAccessory setTitle:_confirmingStop ? @"Remove?" : @"Stop" forState:UIControlStateNormal];
+        [_folderAccessory setTitleColor:_confirmingStop ? UIColor.systemRedColor : NXSecondary() forState:UIControlStateNormal];
     } else {
         [_folderAccessory setTitle:nil forState:UIControlStateNormal];
         [_folderAccessory setImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
@@ -323,12 +328,27 @@ static const CGFloat kPadding = 24;
     [self.actions panelClose];
     [self.actions panelChooseFolder];
 }
+// Removing the folder takes two taps: "Stop", then "Remove?" within 3 seconds.
 - (void)folderAccessoryTapped {
-    if (self.folderName) {
-        [self.actions panelForgetFolder];
-    } else {
+    if (!self.folderName) {
         [self folder];
+        return;
     }
+    if (_confirmingStop) {
+        _confirmingStop = NO;
+        [self.actions panelForgetFolder];
+        return;
+    }
+    _confirmingStop = YES;
+    [self refresh];
+    __weak NXMenu* weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NXMenu* menu = weakSelf;
+        if (menu && menu->_confirmingStop) {
+            menu->_confirmingStop = NO;
+            [menu refresh];
+        }
+    });
 }
 - (void)earlier {
     [self.actions panelNudgeDelay:-0.5];

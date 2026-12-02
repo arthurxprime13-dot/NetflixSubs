@@ -11,8 +11,8 @@
 //      ("S1:E2" -> a file named ...S01E02...);
 //    - adds gesture recognizers to the window, next to Netflix's own:
 //        swipe left / right            seek (Outplayer-style HUD)
-//        swipe up / down, right side   volume
-//        swipe up / down, left side    brightness
+//        swipe up / down, right edge   volume
+//        swipe up / down, left edge    brightness
 //        tap and hold                  2x speed while held
 //        two-finger tap                play / pause
 //        two-finger swipe left / right subtitle delay
@@ -36,6 +36,7 @@
 static const NSTimeInterval kScanInterval = 0.5;
 static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole screen
 static const NSTimeInterval kPreviewInterval = 0.15;
+static const CGFloat kEdgeZone = 0.17;  // brightness / volume strips: this share of the screen width at each edge
 static const CGFloat kMaxRenderScale = 2;
 
 static NSString* const kDelaysKey = @"NXSubsDelays";          // { subtitle file name : seconds }
@@ -192,6 +193,8 @@ typedef NS_ENUM(NSInteger, NXPick) {
     __weak UIView* _menuButtonMirrorStop; // ...counting its opacity up to this view
     NSHashTable<UIView*>* _shifted;       // Netflix's buttons moved left to make room
     NSString* _topBarLog;
+    __weak UIView* _hiddenBrightness;     // Netflix's brightness slider, hidden while we swipe it
+    NSUInteger _brightnessSwipes;
     __weak UIView* _panelRoot;            // Netflix's Audio & Subtitles view holding it
     CGRect _subtitlesHeading;             // Netflix's "Subtitles" heading, in _panelRoot
     NSString* _lastScreenLog;             // what was last logged about Netflix's screens
@@ -432,6 +435,8 @@ typedef NS_ENUM(NSInteger, NXPick) {
     [self setNetflixSubtitlesHidden:NO];
     [self closeMenu];
     [self removeMenuButton];
+    _hiddenBrightness.hidden = NO;
+    _hiddenBrightness = nil;
     [_displayLink invalidate];
     _displayLink = nil;
     [_subtitleView removeFromSuperview];
@@ -1018,6 +1023,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
 - (NSURL*)openSavedFolder {
     NSData* bookmark = [NSUserDefaults.standardUserDefaults dataForKey:kFolderKey];
     if (!bookmark) {
+        NXLog(@"no subtitle folder saved");
         return nil;
     }
     BOOL stale = NO;
@@ -1186,17 +1192,23 @@ static UIView* NXControllerViewHolding(UIView* view) {
     switch (pan.state) {
         case UIGestureRecognizerStateBegan: {
             CGPoint v = [pan velocityInView:host];
-            CGPoint start = [pan locationInView:host];
+            // Brightness and volume start only in a strip along each screen edge;
+            // vertical swipes in the middle do nothing.
+            UIWindow* window = host.window;
+            CGFloat screenWidth = window.bounds.size.width;
+            CGFloat edgeX = [pan locationInView:window].x;
+            CGFloat zone = screenWidth * kEdgeZone;
             if (fabs(v.x) > fabs(v.y) * 1.2) {
                 _pan = [self duration] > 0 ? NXPanSeek : NXPanNone;
                 _panStart = CMTimeGetSeconds(self.player.currentTime);
                 _panTarget = _panStart;
-            } else if (fabs(v.y) > fabs(v.x) && start.x > size.width * 0.6) {
+            } else if (fabs(v.y) > fabs(v.x) && edgeX > screenWidth - zone) {
                 _pan = NXPanVolume;
                 _panStart = AVAudioSession.sharedInstance.outputVolume;
-            } else if (fabs(v.y) > fabs(v.x) && start.x < size.width * 0.4) {
+            } else if (fabs(v.y) > fabs(v.x) && edgeX < zone) {
                 _pan = NXPanBrightness;
                 _panStart = UIScreen.mainScreen.brightness;
+                [self hideNetflixBrightness];
             } else {
                 _pan = NXPanNone;
             }
@@ -1213,6 +1225,9 @@ static UIView* NXControllerViewHolding(UIView* view) {
             }
             if (_pan != NXPanNone) {
                 [_hud hideSoon];
+            }
+            if (_pan == NXPanBrightness) {
+                [self showNetflixBrightnessSoon];
             }
             _pan = NXPanNone;
             break;
@@ -1289,6 +1304,47 @@ static UIView* NXControllerViewHolding(UIView* view) {
         case NXPanNone:
             break;
     }
+}
+
+// Changing the brightness makes Netflix pop up its own brightness slider, next to
+// our HUD. It is hidden while our swipe runs and shown again once Netflix's own
+// pop-up would have faded.
+- (void)hideNetflixBrightness {
+    _brightnessSwipes++;
+    if (_hiddenBrightness) {
+        return;
+    }
+    UIView* slider = nil;
+    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:_host.window ?: UIView.new];
+    NSUInteger visited = 0;
+    while (stack.count && !slider && visited < 6000) {
+        UIView* v = stack.lastObject;
+        [stack removeLastObject];
+        visited++;
+        if ([v.accessibilityLabel isEqualToString:@"Brightness Slider"]) {
+            slider = v;
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    // The slider and its sun icon: the largest narrow ancestor holding both.
+    UIView* group = slider;
+    while (group.superview && group.superview.bounds.size.width < 120 && group.superview != _host.window) {
+        group = group.superview;
+    }
+    if (group && !group.hidden) {
+        group.hidden = YES;
+        _hiddenBrightness = group;
+    }
+}
+
+- (void)showNetflixBrightnessSoon {
+    NSUInteger swipe = _brightnessSwipes;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (swipe == self->_brightnessSwipes && self->_pan != NXPanBrightness) {
+            self->_hiddenBrightness.hidden = NO;
+            self->_hiddenBrightness = nil;
+        }
+    });
 }
 
 - (void)setSystemVolume:(float)volume {
@@ -1754,6 +1810,7 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
 }
 
 - (void)forgetFolder {
+    NXLog(@"subtitle folder removed (Stop)");
     [_folder stopAccessingSecurityScopedResource];
     _folder = nil;
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kFolderKey];

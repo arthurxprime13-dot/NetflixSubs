@@ -1,4 +1,5 @@
 #import "NXHUD.h"
+#import "NXMenu.h"
 
 NSString* NXTime(double seconds) {
     if (!isfinite(seconds) || seconds < 0) {
@@ -32,12 +33,17 @@ static UILabel* NXLabel(CGFloat size, UIFontWeight weight) {
 }
 
 - (instancetype)init {
-    self = [super initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThickMaterialDark]];
+    UIVisualEffect* glass = NXGlassEffect();  // the same glass as the Fansub menu
+    self = [super initWithEffect:glass];
     if (!self) {
         return nil;
     }
+    if (!glass) {
+        self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.78];
+    }
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.translatesAutoresizingMaskIntoConstraints = NO;
-    self.layer.cornerRadius = 12;
+    self.layer.cornerRadius = 18;
     self.layer.cornerCurve = kCACornerCurveContinuous;
     self.clipsToBounds = YES;
     self.alpha = 0;
@@ -76,10 +82,10 @@ static UILabel* NXLabel(CGFloat size, UIFontWeight weight) {
 
     _fillWidth = [_fill.widthAnchor constraintEqualToConstant:0];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:12],
-        [stack.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-12],
-        [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:8],
-        [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-8],
+        [stack.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:14],
+        [stack.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-14],
+        [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:10],
+        [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10],
         [self.widthAnchor constraintGreaterThanOrEqualToConstant:120],
         [_icon.widthAnchor constraintEqualToConstant:20],
         [_icon.heightAnchor constraintEqualToConstant:20],
