@@ -30,8 +30,16 @@ Help ─────────────────────────
   With no file loaded, tapping the row opens the importer.
 - **Import Subtitles**: an `.ass` / `.srt` / `.vtt` (fansub files with embedded fonts work
   as they are; loose font files can be picked in the same go). An import is switched on.
-- **Episode Folder**: pick a folder of episode files once. When Netflix shows `S1:E2`, the
-  file named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
+- **Episode Folder**: pick a folder of episode files once while watching a show; it is tied
+  to that show (named from Netflix's Now Playing info), and each show keeps its own. When
+  Netflix shows `S1:E2`, the file named `…S01E02…` loads by itself (also `E02`, ` - 02` in
+  season 1; files tagged with another season are skipped). A number past the folder's last
+  episode picks its specials (`S00Exx`, `OVA`, `SP`) in order: Netflix's `S1:E14` after 13
+  episodes is the OVA. An imported file is also tied to the show. A show with nothing tied
+  to it gets no fansub. Older unbound folders and files are tied to the show whose name
+  shares a word with theirs.
+- If a file's last line runs over a minute past the Netflix episode's end, a warning
+  shows: it is probably another cut, season or show.
 - **Delay**: ±0.1 s per tap (while the track is on); hold − / + to repeat, faster after
   1.5 s; tap the value to reset. Limited to ±30 s.
 - **Match Netflix Timing**: plays the episode against Netflix's own subtitles (English if

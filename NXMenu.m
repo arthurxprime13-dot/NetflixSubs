@@ -314,9 +314,16 @@ static const CGFloat kPadding = 24;
     BOOL has = self.trackName != nil;
     _trackSwitch.on = has && self.trackOn;
     _trackSwitch.enabled = has;
-    _track.detail.text = has ? self.trackName.stringByDeletingPathExtension : @"No file loaded";
+    _track.detail.text = has ? self.trackName.stringByDeletingPathExtension
+                             : (self.showName ? [NSString stringWithFormat:@"No file for %@", self.showName] : @"No file loaded");
     _track.detail.hidden = NO;
-    _folder.detail.text = self.folderName ?: @"Loads each episode's file by itself";
+    if (self.folderName) {
+        _folder.detail.text = self.showName ? [NSString stringWithFormat:@"%@ · for %@", self.folderName, self.showName]
+                                            : self.folderName;
+    } else {
+        _folder.detail.text = self.showName ? [NSString stringWithFormat:@"None for %@", self.showName]
+                                            : @"Loads each episode's file by itself";
+    }
     if (!self.folderName) {
         _confirmingStop = NO;
     }

@@ -42,8 +42,10 @@ static const CGFloat kMaxRenderScale = 2;
 
 static NSString* const kDelaysKey = @"NXSubsDelays";          // { subtitle file name : seconds }
 static NSString* const kLastDelayKey = @"NXSubsLastDelay";    // starting delay for new files
-static NSString* const kCurrentKey = @"NXSubsCurrentName";    // manually loaded file, restored at launch
-static NSString* const kFolderKey = @"NXSubsFolderBookmark";  // folder for per-episode auto-loading
+static NSString* const kCurrentKey = @"NXSubsCurrentName";    // (old) an imported file not tied to a show
+static NSString* const kFolderKey = @"NXSubsFolderBookmark";  // (old) a folder not tied to a show
+static NSString* const kShowFoldersKey = @"NXSubsShowFolders";  // { show : folder bookmark }
+static NSString* const kShowFilesKey = @"NXSubsShowFiles";      // { show : imported file name }
 static NSString* const kOffKey = @"NXSubsTrackOff";  // the fansub track is switched off (file kept)
 static NSString* const kRatesKey = @"NXSubsRates";  // { subtitle file name : speed from a timing match }
 static NSString* const kStatsKey = @"NXSubsStats";  // stats for nerds shown
@@ -232,7 +234,13 @@ typedef NS_ENUM(NSInteger, NXPick) {
     NSString* _subtitleName;
     double _delay;
     BOOL _loading;
-    NSURL* _folder;  // opened for access at launch
+    NSURL* _folder;   // the current show's episode folder (opened for access)
+    NSString* _show;  // the show playing, from Netflix's Now Playing info
+    NSMutableDictionary<NSString*, NSURL*>* _openFolders;  // show : opened folder
+    NSString* _nowPlayingLog;
+    NSUInteger _loadToken;       // a load finishing after the show changed is dropped
+    CFTimeInterval _loadedAt;
+    NSString* _lengthChecked;    // file | item already compared with the episode length
     NXPick _picking;
 
     NXPan _pan;
@@ -261,8 +269,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
         _netflixSubtitleLayers = [NSHashTable weakObjectsHashTable];
         _shifted = [NSHashTable weakObjectsHashTable];
         _rate = 1;
-        _folder = [self openSavedFolder];
-        [self restoreSubtitles];
+        _openFolders = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -350,6 +357,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     }
     [self findNetflixSubtitleLayers];
     [self placeMenuButton];
+    [self checkLength];
     if (_matchOutput && self.player.currentItem != _matchItem) {
         [self finishMatch:@"the episode changed"];
     }
@@ -417,6 +425,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     _host = host;
     _attachedAt = CACurrentMediaTime();
     _episode = nil;
+    _show = nil;
     NXLog(@"player found: %@ in %@ (%@)", NSStringFromClass(playerLayer.class), NSStringFromClass(host.class),
           NSStringFromClass(playerLayer.player.class));
 
@@ -625,10 +634,20 @@ static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSM
         // SwiftUI sometimes reports its text a moment late.)
         [self removePanel];
     }
-    if (episode && ![episode isEqualToString:_episode]) {
+    BOOL episodeChanged = episode && ![episode isEqualToString:_episode];
+    if (episodeChanged) {
         NXLog(@"Netflix shows %@", episode);
         _episode = episode;
-        [self autoLoadForEpisode:episode];
+    }
+    NSString* show = _playerLayer ? [self nowPlayingShow] : nil;
+    BOOL showChanged = show && ![show isEqualToString:_show];
+    if (showChanged) {
+        NXLog(@"show: %@", show);
+        _show = show;
+        [self adoptOldBindingsForShow:show];
+    }
+    if ((episodeChanged || showChanged) && _playerLayer) {
+        [self loadForShow];
     }
 }
 
@@ -720,6 +739,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     _menu.trackOn = [self trackOn];
     _menu.delay = _delay;
     _menu.folderName = _folder.lastPathComponent;
+    _menu.showName = _show;
     _menu.matching = _matchOutput != nil;
     _menu.matchStatus = _matchOutput
                             ? [NSString stringWithFormat:@"Listening… %lu lines", (unsigned long)_matchCues.count]
@@ -970,16 +990,10 @@ static UIView* NXControllerViewHolding(UIView* view) {
     return folder;
 }
 
-- (void)restoreSubtitles {
-    NSString* name = [NSUserDefaults.standardUserDefaults stringForKey:kCurrentKey];
-    if (name) {
-        [self loadURL:[[self storeFolder] URLByAppendingPathComponent:name] announce:NO];
-    }
-}
-
 // Loads off the main thread (fansub files with fonts can be 30+ MB), then swaps in.
 - (void)loadURL:(NSURL*)url announce:(BOOL)announce {
     _loading = YES;
+    NSUInteger token = ++_loadToken;
     if (announce) {
         [_hud showTitle:@"Loading…" image:@"captions.bubble" fraction:-1 left:url.lastPathComponent right:nil hold:YES];
     }
@@ -989,6 +1003,10 @@ static UIView* NXControllerViewHolding(UIView* view) {
         BOOL ok = [fresh loadURL:url error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_loading = NO;
+            if (token != self->_loadToken) {
+                [fresh unload];  // the show or episode changed meanwhile
+                return;
+            }
             if (!ok) {
                 NXLog(@"could not load %@: %@", url.lastPathComponent, error);
                 if (announce) {
@@ -1004,6 +1022,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
             self->_subtitleName = url.lastPathComponent;
             self->_delay = [self savedDelayFor:self->_subtitleName];
             self->_rate = [self savedRateFor:self->_subtitleName];
+            self->_loadedAt = CACurrentMediaTime();
             self->_subtitleView.layer.contents = nil;
             [self setNetflixSubtitlesHidden:[self trackOn]];
             [self refreshPanel];
@@ -1048,73 +1067,275 @@ static UIView* NXControllerViewHolding(UIView* view) {
 
 #pragma mark - Subtitle folder (per-episode auto-load)
 
-- (NSURL*)openSavedFolder {
-    NSData* bookmark = [NSUserDefaults.standardUserDefaults dataForKey:kFolderKey];
+// Netflix tells iOS what is playing (lock screen, Control Center). The show is its
+// album or artist field; the title is the episode.
+- (NSString*)nowPlayingShow {
+    NSDictionary* info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
+    if (!info) {
+        return nil;
+    }
+    NSString* title = info[MPMediaItemPropertyTitle];
+    NSString* album = info[MPMediaItemPropertyAlbumTitle];
+    NSString* artist = info[MPMediaItemPropertyArtist];
+    NSString* line = [NSString stringWithFormat:@"title \"%@\", album \"%@\", artist \"%@\"", title, album, artist];
+    if (![line isEqualToString:_nowPlayingLog]) {
+        _nowPlayingLog = line;
+        NXLog(@"Now Playing: %@", line);
+    }
+    NSRegularExpression* episodeTag = [NSRegularExpression regularExpressionWithPattern:@"\\bS\\d+\\s*:\\s*E\\d+" options:0 error:nil];
+    for (NSString* candidate in @[ album ?: @"", artist ?: @"" ]) {
+        NSString* t = [candidate stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (t.length && ![t isEqualToString:title] &&
+            ![episodeTag firstMatchInString:t options:0 range:NSMakeRange(0, t.length)]) {
+            return t;
+        }
+    }
+    // A title like "Show: S1:E2 Episode": the part before the episode tag.
+    NSTextCheckingResult* m = title ? [episodeTag firstMatchInString:title options:0 range:NSMakeRange(0, title.length)] : nil;
+    if (m && m.range.location > 2) {
+        NSString* t = [[title substringToIndex:m.range.location]
+            stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" :-–·"]];
+        if (t.length) {
+            return t;
+        }
+    }
+    return nil;
+}
+
+// Words of a name that say what it is (not "subs", "season", "1080p", …).
+static NSSet<NSString*>* NXNameWords(NSString* name) {
+    static NSSet* ignored;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        ignored = [NSSet setWithArray:@[
+            @"subs", @"subtitles", @"subtitle", @"season", @"iphone", @"part", @"episode", @"episodes", @"with", @"from",
+            @"bluray", @"1080p", @"720p", @"2160p", @"english", @"fansub", @"batch", @"complete", @"series", @"netflix"
+        ]];
+    });
+    NSMutableSet* words = [NSMutableSet set];
+    for (NSString* w in [name.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet]) {
+        if (w.length >= 4 && ![ignored containsObject:w]) {
+            [words addObject:w];
+        }
+    }
+    return words;
+}
+
+static BOOL NXNamesMatch(NSString* a, NSString* b) {
+    return [NXNameWords(a) intersectsSet:NXNameWords(b)];
+}
+
+// Folder and file saved by older versions (not tied to a show) go to the show
+// whose name shares a word with theirs ("Dragon Maid S1 subs" → "…Dragon Maid").
+- (void)adoptOldBindingsForShow:(NSString*)show {
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    NSData* oldFolder = [defaults dataForKey:kFolderKey];
+    if (oldFolder && ![defaults dictionaryForKey:kShowFoldersKey][show]) {
+        BOOL stale = NO;
+        NSURL* url = [NSURL URLByResolvingBookmarkData:oldFolder options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+        if (url && NXNamesMatch(url.lastPathComponent, show)) {
+            NSMutableDictionary* folders = [[defaults dictionaryForKey:kShowFoldersKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+            folders[show] = oldFolder;
+            [defaults setObject:folders forKey:kShowFoldersKey];
+            [defaults removeObjectForKey:kFolderKey];
+            NXLog(@"folder %@ is now %@'s", url.lastPathComponent, show);
+        }
+    }
+    NSString* oldFile = [defaults stringForKey:kCurrentKey];
+    if (oldFile && ![defaults dictionaryForKey:kShowFilesKey][show] && NXNamesMatch(oldFile, show)) {
+        NSURL* from = [[self storeFolder] URLByAppendingPathComponent:oldFile];
+        NSURL* to = [[self storeFolderForShow:show] URLByAppendingPathComponent:oldFile];
+        [NSFileManager.defaultManager removeItemAtURL:to error:nil];
+        if ([NSFileManager.defaultManager moveItemAtURL:from toURL:to error:nil]) {
+            NSMutableDictionary* files = [[defaults dictionaryForKey:kShowFilesKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+            files[show] = oldFile;
+            [defaults setObject:files forKey:kShowFilesKey];
+            NXLog(@"imported file %@ is now %@'s", oldFile, show);
+        }
+        [defaults removeObjectForKey:kCurrentKey];
+    }
+}
+
+- (NSURL*)storeFolderForShow:(NSString*)show {
+    NSString* safe = [[show componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/:\\"]]
+        componentsJoinedByString:@"-"];
+    NSURL* folder = [[self storeFolder] URLByAppendingPathComponent:safe isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    return folder;
+}
+
+- (NSURL*)folderForShow:(NSString*)show {
+    NSURL* open = _openFolders[show];
+    if (open) {
+        return open;
+    }
+    NSMutableDictionary* folders = [[NSUserDefaults.standardUserDefaults dictionaryForKey:kShowFoldersKey] mutableCopy];
+    NSData* bookmark = folders[show];
     if (!bookmark) {
-        NXLog(@"no subtitle folder saved");
         return nil;
     }
     BOOL stale = NO;
     NSURL* url = [NSURL URLByResolvingBookmarkData:bookmark options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
     if (!url || ![url startAccessingSecurityScopedResource]) {
-        NXLog(@"subtitle folder no longer reachable");
+        NXLog(@"%@'s subtitle folder is no longer reachable", show);
         return nil;
     }
     if (stale) {
         NSData* fresh = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
         if (fresh) {
-            [NSUserDefaults.standardUserDefaults setObject:fresh forKey:kFolderKey];
+            folders[show] = fresh;
+            [NSUserDefaults.standardUserDefaults setObject:folders forKey:kShowFoldersKey];
         }
     }
-    NXLog(@"subtitle folder: %@", url.path);
+    _openFolders[show] = url;
     return url;
 }
 
+// The fansub for what is playing: the episode's file from the show's folder, else
+// the file imported for the show, else nothing (never another show's file).
+- (void)loadForShow {
+    NSString* show = _show;
+    if (!show) {
+        if (_subtitles.loaded) {
+            NXLog(@"show not known yet: fansub unloaded until Netflix names it");
+        }
+        _folder = nil;
+        [self unloadFansub];
+        return;
+    }
+    _folder = [self folderForShow:show];
+    if (_folder) {
+        if (!_episode) {
+            [self refreshPanel];
+            return;
+        }
+        NSURL* file = [self fileInFolderForEpisode:_episode];
+        if (!file) {
+            NXLog(@"no file for %@ %@ in %@", show, _episode, _folder.lastPathComponent);
+            [self unloadFansub];
+            return;
+        }
+        if (![file.lastPathComponent isEqualToString:_subtitleName] || !_subtitles.loaded) {
+            NXLog(@"auto-loading %@ for %@ %@", file.lastPathComponent, show, _episode);
+            [self loadURL:file announce:YES];
+        }
+        return;
+    }
+    NSString* name = [NSUserDefaults.standardUserDefaults dictionaryForKey:kShowFilesKey][show];
+    NSURL* kept = name ? [[self storeFolderForShow:show] URLByAppendingPathComponent:name] : nil;
+    if (kept && [NSFileManager.defaultManager fileExistsAtPath:kept.path]) {
+        if (![name isEqualToString:_subtitleName] || !_subtitles.loaded) {
+            [self loadURL:kept announce:NO];
+        }
+        return;
+    }
+    if (_subtitles.loaded) {
+        NXLog(@"no fansub for %@", show);
+    }
+    [self unloadFansub];
+}
+
+- (void)unloadFansub {
+    _loadToken++;
+    if (_subtitles.loaded || _subtitleName) {
+        [_subtitles unload];
+        _subtitleName = nil;
+        _subtitleView.layer.contents = nil;
+        [self setNetflixSubtitlesHidden:NO];
+        [self applyNetflixSubtitleSelection];
+    }
+    [self refreshPanel];
+}
+
+// The episode's file in the show's folder. Files tagged with another season are
+// skipped; untagged names ("E02", " - 02") only count in season 1. Netflix numbers
+// specials after the last episode (S1:E14 = the OVA after 13 episodes), so a number
+// past the last regular file picks the folder's specials (S00Exx, OVA, SP) in order.
 - (NSURL*)fileInFolderForEpisode:(NSString*)episode {
     if (!_folder) {
         return nil;
     }
     NSInteger season = [episode substringWithRange:NSMakeRange(1, 2)].integerValue;
     NSInteger number = [episode substringFromIndex:4].integerValue;
-    NSString* exact = [NSString stringWithFormat:@"(?i)S0*%ld\\s*E0*%ld(?!\\d)", (long)season, (long)number];
-    NSString* loose = [NSString stringWithFormat:@"(?i)(?:\\bE|\\bEp?\\.?\\s*|\\s-\\s)0*%ld(?!\\d)", (long)number];
-    NSArray<NSURL*>* files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:_folder
-                                                         includingPropertiesForKeys:nil
-                                                                            options:NSDirectoryEnumerationSkipsHiddenFiles
-                                                                              error:nil];
+    NSRegularExpression* tagged = [NSRegularExpression regularExpressionWithPattern:@"(?i)S(\\d+)\\s*E(\\d+)" options:0 error:nil];
+    NSRegularExpression* special = [NSRegularExpression regularExpressionWithPattern:@"(?i)\\b(OVA|OAD|SP|Specials?)\\b" options:0 error:nil];
+    NSRegularExpression* loose = [NSRegularExpression
+        regularExpressionWithPattern:[NSString stringWithFormat:@"(?i)(?:\\bE|\\bEp?\\.?\\s*|\\s-\\s)0*%ld(?!\\d)", (long)number]
+                             options:0
+                               error:nil];
     NSSet* types = [NSSet setWithArray:@[ @"ass", @"ssa", @"srt", @"vtt" ]];
-    for (NSString* pattern in @[ exact, loose ]) {
-        NSRegularExpression* re = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
-        for (NSURL* f in [files sortedArrayUsingComparator:^NSComparisonResult(NSURL* a, NSURL* b) {
-                 return [a.lastPathComponent compare:b.lastPathComponent];
-             }]) {
-            NSString* name = f.lastPathComponent;
-            if ([types containsObject:name.pathExtension.lowercaseString] &&
-                [re firstMatchInString:name options:0 range:NSMakeRange(0, name.length)]) {
-                return f;
+    NSArray<NSURL*>* files = [[NSFileManager.defaultManager contentsOfDirectoryAtURL:_folder
+                                                           includingPropertiesForKeys:nil
+                                                                              options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                                                error:nil]
+        sortedArrayUsingComparator:^NSComparisonResult(NSURL* a, NSURL* b) {
+            return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
+        }];
+    NSURL* looseHit = nil;
+    NSInteger lastRegular = 0;
+    NSMutableArray<NSURL*>* specials = [NSMutableArray array];
+    for (NSURL* f in files) {
+        NSString* name = f.lastPathComponent;
+        if (![types containsObject:name.pathExtension.lowercaseString]) {
+            continue;
+        }
+        NSRange all = NSMakeRange(0, name.length);
+        NSTextCheckingResult* tag = [tagged firstMatchInString:name options:0 range:all];
+        if (tag) {
+            NSInteger s = [name substringWithRange:[tag rangeAtIndex:1]].integerValue;
+            NSInteger e = [name substringWithRange:[tag rangeAtIndex:2]].integerValue;
+            if (s == 0) {
+                [specials addObject:f];
+            } else if (s == season) {
+                if (e == number) {
+                    return f;
+                }
+                lastRegular = MAX(lastRegular, e);
             }
+            continue;  // tagged with another season
         }
-        if (season != 1) {
-            break;  // "E2" alone could be another season's episode
+        if ([special firstMatchInString:name options:0 range:all]) {
+            [specials addObject:f];
+            continue;
         }
+        if (season == 1 && !looseHit && [loose firstMatchInString:name options:0 range:all]) {
+            looseHit = f;
+        }
+    }
+    if (looseHit) {
+        return looseHit;
+    }
+    NSInteger index = number - lastRegular - 1;
+    if (lastRegular > 0 && index >= 0 && index < (NSInteger)specials.count) {
+        NXLog(@"%@ is past the folder's last episode (E%02ld): using special %@", episode, (long)lastRegular,
+              specials[index].lastPathComponent);
+        return specials[index];
     }
     return nil;
 }
 
-- (void)autoLoadForEpisode:(NSString*)episode {
-    NSURL* file = [self fileInFolderForEpisode:episode];
-    if (!file) {
-        if (_folder) {
-            NXLog(@"no file for %@ in the subtitle folder", episode);
-        }
+// A file running well past the episode is likely another cut, season or show.
+- (void)checkLength {
+    double duration = [self duration];
+    if (!_subtitles.loaded || duration <= 0 || CACurrentMediaTime() - _loadedAt < 2.5) {
         return;
     }
-    if ([file.lastPathComponent isEqualToString:_subtitleName]) {
+    NSString* key = [NSString stringWithFormat:@"%@|%p", _subtitleName, self.player.currentItem];
+    if ([key isEqualToString:_lengthChecked]) {
         return;
     }
-    NXLog(@"auto-loading %@ for %@", file.lastPathComponent, episode);
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:kCurrentKey];  // the folder provides it
-    [self loadURL:file announce:YES];
+    _lengthChecked = key;
+    double over = _subtitles.lastLineEnd - duration;
+    NXLog(@"length: Netflix episode %@, fansub's last line %@", NXTime(duration), NXTime(_subtitles.lastLineEnd));
+    if (over > 60) {
+        [NXHaptics bump];
+        [_hud showTitle:@"This file may not match"
+                  image:@"exclamationmark.triangle.fill"
+               fraction:-1
+                   left:_subtitleName.stringByDeletingPathExtension
+                  right:[NSString stringWithFormat:@"runs %@ past the end", NXTime(over)]
+                   hold:NO];
+    }
 }
 
 #pragma mark - Gestures
@@ -2130,11 +2351,16 @@ static NSString* NXMbps(double bits) {
 }
 
 - (void)forgetFolder {
-    NXLog(@"subtitle folder removed (Stop)");
+    NXLog(@"subtitle folder removed (Stop) for %@", _show);
     [_folder stopAccessingSecurityScopedResource];
     _folder = nil;
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:kFolderKey];
-    [self refreshPanel];
+    if (_show) {
+        [_openFolders removeObjectForKey:_show];
+        NSMutableDictionary* folders = [[NSUserDefaults.standardUserDefaults dictionaryForKey:kShowFoldersKey] mutableCopy];
+        [folders removeObjectForKey:_show];
+        [NSUserDefaults.standardUserDefaults setObject:folders ?: @{} forKey:kShowFoldersKey];
+    }
+    [self loadForShow];
     [NXHaptics bump];
     [_hud showTitle:@"Folder removed" image:@"folder" fraction:-1 left:nil right:nil hold:NO];
 }
@@ -2172,23 +2398,38 @@ static NSString* NXMbps(double bits) {
         [_hud showTitle:@"Folder not usable" image:@"exclamationmark.triangle.fill" fraction:-1 left:nil right:nil hold:NO];
         return;
     }
-    [_folder stopAccessingSecurityScopedResource];
+    if (_folder && _folder != _openFolders[_show ?: @""]) {
+        [_folder stopAccessingSecurityScopedResource];
+    }
     _folder = folder;  // keep the access for this run
-    [NSUserDefaults.standardUserDefaults setObject:bookmark forKey:kFolderKey];
-    NXLog(@"subtitle folder chosen: %@", folder.path);
-    [self refreshPanel];
+    if (_show) {
+        NSMutableDictionary* folders =
+            [[NSUserDefaults.standardUserDefaults dictionaryForKey:kShowFoldersKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+        folders[_show] = bookmark;
+        [NSUserDefaults.standardUserDefaults setObject:folders forKey:kShowFoldersKey];
+        _openFolders[_show] = folder;
+        NXLog(@"subtitle folder for %@: %@", _show, folder.path);
+    } else {
+        NXLog(@"subtitle folder chosen while Netflix hasn't named the show (this session only): %@", folder.path);
+    }
     [NXHaptics success];
     NSURL* match = _episode ? [self fileInFolderForEpisode:_episode] : nil;
     [_hud showTitle:@"Folder set"
               image:@"folder.fill"
            fraction:-1
                left:folder.lastPathComponent
-              right:match ? _episode : nil
+              right:_show ? [NSString stringWithFormat:@"for %@", _show] : _episode
                hold:NO];
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:kOffKey];  // choosing a folder picks its track
     if (match) {
-        [NSUserDefaults.standardUserDefaults setBool:NO forKey:kOffKey];  // choosing a folder picks its track
         _subtitleName = nil;  // force a reload even if the same name is loaded
-        [self autoLoadForEpisode:_episode];
+        if (_show) {
+            [self loadForShow];
+        } else {
+            [self loadURL:match announce:YES];
+        }
+    } else {
+        [self refreshPanel];
     }
 }
 
@@ -2221,13 +2462,24 @@ static NSString* NXMbps(double bits) {
         return;
     }
     // Keep a copy so the subtitles come back after Netflix restarts.
-    NSURL* store = [self storeFolder];
-    for (NSURL* old in [fm contentsOfDirectoryAtURL:store includingPropertiesForKeys:nil options:0 error:nil]) {
-        [fm removeItemAtURL:old error:nil];
+    // (Kept for the show playing: it comes back for that show, never another.)
+    NSURL* store = _show ? [self storeFolderForShow:_show] : [self storeFolder];
+    for (NSURL* old in [fm contentsOfDirectoryAtURL:store includingPropertiesForKeys:@[ NSURLIsDirectoryKey ] options:0 error:nil]) {
+        NSNumber* directory = nil;
+        [old getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nil];
+        if (!directory.boolValue) {
+            [fm removeItemAtURL:old error:nil];
+        }
     }
     NSURL* kept = [store URLByAppendingPathComponent:subtitle.lastPathComponent];
     [fm copyItemAtURL:subtitle toURL:kept error:nil];
-    [NSUserDefaults.standardUserDefaults setObject:kept.lastPathComponent forKey:kCurrentKey];
+    if (_show) {
+        NSMutableDictionary* files =
+            [[NSUserDefaults.standardUserDefaults dictionaryForKey:kShowFilesKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+        files[_show] = kept.lastPathComponent;
+        [NSUserDefaults.standardUserDefaults setObject:files forKey:kShowFilesKey];
+        NXLog(@"imported %@ for %@", kept.lastPathComponent, _show);
+    }
     [NSUserDefaults.standardUserDefaults setBool:NO forKey:kOffKey];  // an imported file is picked
     [self loadURL:kept announce:YES];
 }

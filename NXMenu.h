@@ -39,6 +39,7 @@ UIVisualEffect* NXGlassEffect(void);
 @property (nonatomic) BOOL trackOn;               // the fansub track is selected
 @property (nonatomic) double delay;
 @property (nonatomic, copy) NSString* folderName;  // nil: no folder
+@property (nonatomic, copy) NSString* showName;    // the show playing, nil if unknown
 @property (nonatomic) BOOL matching;               // a timing match is running
 @property (nonatomic, copy) NSString* matchStatus; // the match row's detail line
 @property (nonatomic) BOOL statsOn;
