@@ -13,7 +13,7 @@ static UIVisualEffect* NXGlassEffect(void) {
     UIVisualEffect* effect = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glass, make, 1);  // .clear
     SEL tint = NSSelectorFromString(@"setTintColor:");
     if ([effect respondsToSelector:tint]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(effect, tint, [UIColor colorWithWhite:0 alpha:0.3]);
+        ((void (*)(id, SEL, id))objc_msgSend)(effect, tint, [UIColor colorWithWhite:0 alpha:0.42]);
     }
     return effect;
 }
@@ -36,7 +36,23 @@ static UIColor* NXSecondary(void) {
 - (instancetype)initWithSymbol:(NSString*)symbol title:(NSString*)title accessory:(UIView*)accessory;
 @end
 
-@implementation NXMenuRow
+@implementation NXMenuRow {
+    __weak UIView* _accessory;
+}
+// The row takes the touch itself unless it lands on its trailing control (switch,
+// buttons); otherwise the layout views inside would receive it and the row would
+// only see it second-hand, which loses taps.
+- (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
+    UIView* hit = [super hitTest:point withEvent:event];
+    if (!hit) {
+        return nil;
+    }
+    UIView* accessory = _accessory;
+    if (self.enabled && accessory && [hit isDescendantOfView:accessory] && hit.userInteractionEnabled) {
+        return hit;
+    }
+    return self;
+}
 - (instancetype)initWithSymbol:(NSString*)symbol title:(NSString*)title accessory:(UIView*)accessory {
     self = [super initWithFrame:CGRectZero];
     if (!self) {
@@ -63,6 +79,7 @@ static UIColor* NXSecondary(void) {
     text.userInteractionEnabled = NO;
 
     NSMutableArray* parts = [NSMutableArray arrayWithObjects:_icon, text, nil];
+    _accessory = accessory;
     if (accessory) {
         [accessory setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [accessory setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];

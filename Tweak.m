@@ -125,12 +125,34 @@ typedef NS_ENUM(NSInteger, NXPick) {
 
 #pragma mark - Controller
 
-// Root of the menu's window: landscape like the player, no status bar; a tap on it
-// (outside the menu) closes the menu.
+// Background of the menu's window: a touch that lands on it (outside the menu)
+// closes the menu. No gesture recognizer, so nothing competes with the menu's rows.
+@interface NXMenuBackground : UIView
+@property (nonatomic, copy) void (^tapped)(void);
+@end
+
+@implementation NXMenuBackground
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (touches.anyObject.view == self && self.tapped) {
+        self.tapped();
+    }
+}
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+}
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+}
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+}
+@end
+
+// Root of the menu's window: landscape like the player, no status bar.
 @interface NXMenuOverlay : UIViewController
 @end
 
 @implementation NXMenuOverlay
+- (void)loadView {
+    self.view = [NXMenuBackground new];
+}
 - (BOOL)prefersStatusBarHidden {
     return YES;
 }
@@ -1615,9 +1637,10 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         _menuWindow.backgroundColor = UIColor.clearColor;
         NXMenuOverlay* overlay = [NXMenuOverlay new];
         overlay.view.backgroundColor = UIColor.clearColor;
-        UITapGestureRecognizer* outside = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tappedOutsideMenu:)];
-        outside.cancelsTouchesInView = NO;  // the menu's own rows keep their taps
-        [overlay.view addGestureRecognizer:outside];
+        __weak NXController* weakSelf = self;
+        ((NXMenuBackground*)overlay.view).tapped = ^{
+            [weakSelf closeMenuAnimated:YES];
+        };
         _menuWindow.rootViewController = overlay;
     }
     _menuWindow.frame = window.frame;
@@ -1656,12 +1679,6 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
                          self->_menu.transform = CGAffineTransformIdentity;
                      }
                      completion:nil];
-}
-
-- (void)tappedOutsideMenu:(UITapGestureRecognizer*)tap {
-    if (!CGRectContainsPoint(_menu.frame, [tap locationInView:tap.view])) {
-        [self closeMenuAnimated:YES];
-    }
 }
 
 - (void)closeMenu {
