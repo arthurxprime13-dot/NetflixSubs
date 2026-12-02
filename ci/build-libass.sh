@@ -39,6 +39,7 @@ meson setup build \
   -Dfreetype2:bzip2=disabled \
   -Dfreetype2:png=disabled \
   -Dfreetype2:harfbuzz=disabled \
+  -Dfreetype2:hvf=disabled \
   -Dfribidi:docs=false \
   -Dfribidi:bin=false \
   -Dfribidi:tests=false \
