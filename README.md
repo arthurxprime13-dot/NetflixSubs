@@ -8,30 +8,31 @@ karaoke and fonts look like they do in mpv/Outplayer.
 
 ## Use it
 
-On the player screen a **subtitles button** (speech bubble) appears at the right edge
-whenever Netflix's controls are showing. It opens the menu:
+Open Netflix's own **Audio & Subtitles** screen: a **Fansub Subtitles** section sits in
+the Audio column, under the audio list:
 
-- **Load Subtitle File…**: pick an `.ass` / `.srt` / `.vtt` (fansub files with their
-  fonts embedded work as they are; loose font files can be picked in the same go).
-- **Choose Subtitle Folder…**: pick a folder of episode files once. When Netflix shows
-  `S1:E2`, the file named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
-- Delay −0.5 s / +0.5 s / reset, **Show Netflix's Subtitles Too** (hidden by default
-  while yours are on), Turn Off, Stop Using the Folder, Share Debug Log.
+- **Load File…**: pick an `.ass` / `.srt` / `.vtt` (fansub files with their fonts
+  embedded work as they are; loose font files can be picked in the same go).
+- **Choose Folder…**: pick a folder of episode files once. When Netflix shows `S1:E2`,
+  the file named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
+- **Delay** −0.5 / +0.5 (tap the value to reset), **Show Netflix's Too** (Netflix's own
+  subtitles are hidden while yours are on), **Turn Off**, **Stop Folder**, **Log**.
 
-Gestures (with haptics):
+Gestures on the player (with haptics):
 
 | Gesture | Action |
 | --- | --- |
 | Swipe left / right | Seek, with Outplayer's seek HUD (tick every 10 s, bump at the ends) |
-| Swipe up / down, right side | Volume (tick every 5 %) |
-| Swipe up / down, left side | Brightness (tick every 5 %) |
+| Swipe up / down, right side | Volume (tick every 1 %) |
+| Swipe up / down, left side | Brightness (tick every 1 %) |
 | Tap and hold | 2× speed while held |
-| Two-finger tap | Play / pause |
+| Two-finger tap | Play / pause (haptic only) |
 | Two-finger swipe left / right | Subtitle delay (0.1 s per 10 pt; + shows lines later) |
-| Two-finger hold | The subtitle menu |
 
-Netflix keeps its own taps, buttons, scrubber and double-tap skip. The HUD sits at the
-top left, under Netflix's title.
+Netflix keeps its own taps, buttons, scrubber and double-tap skip. A swipe or hold does
+not bring up Netflix's controls: Netflix's taps wait for it, and its touches are
+cancelled once it starts. The HUD sits at the top left, under Netflix's title. Only a
+full-screen player is used, so the Home screen's trailers are left alone.
 
 - The delay is remembered per file, and a new file starts from the last delay used
   (a release is usually off by the same amount on every episode).
@@ -48,8 +49,8 @@ top left, under Netflix's title.
 
 - `Tweak.m` hooks no Netflix method. Twice a second it looks through the app's windows
   for a visible `AVPlayerLayer` (Netflix plays through AVFoundation). While one is on
-  screen it adds a subtitle view over the video rectangle (`videoRect`), an HUD, a
-  button, and gesture recognizers on the window that run alongside Netflix's (`cancelsTouchesInView
+  screen it adds a subtitle view over the video rectangle (`videoRect`), an HUD and
+  gesture recognizers on the window that run alongside Netflix's (`cancelsTouchesInView
   = NO`, never on Netflix's controls). Seeking and speed go through the `AVPlayer`; volume
   through an off-screen `MPVolumeView`.
 - `NXSubtitles.m` loads the file into libass (SRT/VTT are converted to a simple ASS
@@ -59,7 +60,8 @@ top left, under Netflix's title.
   (from Meson's WrapDB) as static arm64 iOS libraries, using Core Text for system fonts.
 
 - Netflix's own subtitle layers (class names containing `Subtitle`, `Caption` or
-  `Legible`) are made transparent while a file is on. The button follows the visibility
-  of Netflix's "Audio & Subtitles" control; the episode comes from its `S1:E2` title.
+  `Legible`) are made transparent while a file is on. The Fansub section is added to
+  the view holding the "Audio" and "Subtitles" headings of Netflix's Audio & Subtitles
+  screen; the episode comes from its `S1:E2` title.
 
-Debug log: subtitles button → Share Debug Log.
+Debug log: Audio & Subtitles → Fansub Subtitles → Log.

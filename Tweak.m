@@ -6,7 +6,7 @@
 //    - draws the loaded subtitle file over the picture with libass, timed from
 //      the AVPlayer's current time (plus an adjustable delay), and hides Netflix's
 //      own subtitle layer meanwhile (unless "show both" is chosen);
-//    - shows a subtitles button at the right edge whenever Netflix's controls show;
+//    - adds a "Fansub Subtitles" section to Netflix's own Audio & Subtitles screen;
 //    - with a subtitle folder chosen, loads the file for the episode Netflix shows
 //      ("S1:E2" -> a file named ...S01E02...);
 //    - adds gesture recognizers to the window, next to Netflix's own:
@@ -16,9 +16,9 @@
 //        tap and hold                  2x speed while held
 //        two-finger tap                play / pause
 //        two-finger swipe left / right subtitle delay
-//        two-finger hold               subtitle menu (same as the button)
 //    - with haptics for all of the above.
-//  Taps, Netflix's buttons and its scrubber are left to Netflix.
+//  Taps, Netflix's buttons and its scrubber are left to Netflix; once one of these
+//  gestures starts, Netflix's own taps wait for it, so its controls stay hidden.
 
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
@@ -27,19 +27,19 @@
 #import "NXSubtitles.h"
 #import "NXHUD.h"
 #import "NXLog.h"
+#import "NXPanel.h"
 
 static const NSTimeInterval kScanInterval = 0.5;
 static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole screen
 static const NSTimeInterval kPreviewInterval = 0.15;
 static const CGFloat kMaxRenderScale = 2;
-static const NSTimeInterval kFallbackButtonTime = 4;
 
 static NSString* const kDelaysKey = @"NXSubsDelays";          // { subtitle file name : seconds }
 static NSString* const kLastDelayKey = @"NXSubsLastDelay";    // starting delay for new files
 static NSString* const kCurrentKey = @"NXSubsCurrentName";    // manually loaded file, restored at launch
 static NSString* const kFolderKey = @"NXSubsFolderBookmark";  // folder for per-episode auto-loading
 static NSString* const kShowNetflixKey = @"NXSubsShowNetflix";
-static NSString* const kHintKey = @"NXSubsHintShown2";
+static NSString* const kHintKey = @"NXSubsHintShown3";
 
 typedef NS_ENUM(NSInteger, NXPan) {
     NXPanNone,
@@ -105,7 +105,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
 
 #pragma mark - Controller
 
-@interface NXController : NSObject <UIGestureRecognizerDelegate, UIDocumentPickerDelegate>
+@interface NXController : NSObject <UIGestureRecognizerDelegate, UIDocumentPickerDelegate, NXPanelActions>
 @end
 
 @implementation NXController {
@@ -117,15 +117,14 @@ typedef NS_ENUM(NSInteger, NXPick) {
     __weak UIView* _host;  // the view whose layer holds the player layer
     UIView* _subtitleView;
     NXHUD* _hud;
-    UIVisualEffectView* _button;
     NSArray<UIGestureRecognizer*>* _gestures;
+    NSArray<UIGestureRecognizer*>* _exclusive;  // Netflix's gestures wait for these to fail
     MPVolumeView* _volumeView;
 
-    // Netflix's own controls / subtitles, found by looking, never hooked.
-    __weak UIView* _controlsAnchor;  // a Netflix control that is visible exactly when its controls are
+    // Netflix's own screens / subtitles, found by looking, never hooked.
+    NXPanel* _panel;  // our section, placed in Netflix's Audio & Subtitles screen
     NSHashTable<CALayer*>* _netflixSubtitleLayers;
     CFTimeInterval _attachedAt;
-    CFTimeInterval _fallbackButtonUntil;
     NSString* _episode;  // "S01E02", from Netflix's title label
 
     NXSubtitles* _subtitles;
@@ -224,6 +223,9 @@ typedef NS_ENUM(NSInteger, NXPick) {
     }
     AVPlayerLayer* best = nil;
     for (AVPlayerLayer* layer in found) {
+        if (![self fillsScreen:layer]) {
+            continue;  // previews on the Home screen and in title pages
+        }
         CGFloat area = layer.bounds.size.width * layer.bounds.size.height;
         if (!best || area > best.bounds.size.width * best.bounds.size.height) {
             best = layer;
@@ -235,12 +237,24 @@ typedef NS_ENUM(NSInteger, NXPick) {
             [self attach:best];
         }
     }
+    [self lookAtNetflixViews];
     if (!best) {
         [self diagnoseIfStuck];
         return;
     }
-    [self lookAtNetflixViews];
     [self findNetflixSubtitleLayers];
+}
+
+// The real player fills the screen; trailers on the Home screen and title pages do not.
+- (BOOL)fillsScreen:(AVPlayerLayer*)layer {
+    UIView* view = [self viewOwningLayer:layer];
+    UIWindow* window = view.window;
+    if (!window) {
+        return NO;
+    }
+    CGRect frame = [layer convertRect:layer.bounds toLayer:window.layer];
+    CGRect visible = CGRectIntersection(frame, window.bounds);
+    return visible.size.width >= window.bounds.size.width * 0.9 && visible.size.height >= window.bounds.size.height * 0.9;
 }
 
 // Logs big layers once, if a landscape (likely player) screen shows no AVPlayerLayer.
@@ -303,33 +317,6 @@ typedef NS_ENUM(NSInteger, NXPick) {
         [_hud.topAnchor constraintEqualToAnchor:safe.topAnchor constant:72],
     ]];
 
-    // Subtitles button: right edge, middle, across from Netflix's brightness slider.
-    _button = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
-    _button.translatesAutoresizingMaskIntoConstraints = NO;
-    _button.layer.cornerRadius = 24;
-    _button.clipsToBounds = YES;
-    _button.alpha = 0;
-    UIButton* tap = [UIButton buttonWithType:UIButtonTypeSystem];
-    tap.translatesAutoresizingMaskIntoConstraints = NO;
-    tap.tintColor = UIColor.whiteColor;
-    UIImageSymbolConfiguration* config =
-        [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightSemibold];
-    [tap setImage:[UIImage systemImageNamed:@"captions.bubble.fill" withConfiguration:config] forState:UIControlStateNormal];
-    tap.accessibilityLabel = @"Your subtitles";
-    [tap addTarget:self action:@selector(buttonTapped) forControlEvents:UIControlEventTouchUpInside];
-    [_button.contentView addSubview:tap];
-    [window addSubview:_button];
-    [NSLayoutConstraint activateConstraints:@[
-        [_button.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
-        [_button.centerYAnchor constraintEqualToAnchor:window.centerYAnchor],
-        [_button.widthAnchor constraintEqualToConstant:48],
-        [_button.heightAnchor constraintEqualToConstant:48],
-        [tap.leadingAnchor constraintEqualToAnchor:_button.contentView.leadingAnchor],
-        [tap.trailingAnchor constraintEqualToAnchor:_button.contentView.trailingAnchor],
-        [tap.topAnchor constraintEqualToAnchor:_button.contentView.topAnchor],
-        [tap.bottomAnchor constraintEqualToAnchor:_button.contentView.bottomAnchor],
-    ]];
-
     // An off-screen volume view: lets the tweak set the system volume and keeps
     // iOS's own volume popup away while the player is showing.
     _volumeView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-2000, -2000, 10, 10)];
@@ -344,8 +331,8 @@ typedef NS_ENUM(NSInteger, NXPick) {
     if (![NSUserDefaults.standardUserDefaults boolForKey:kHintKey]) {
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:kHintKey];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self->_hud showTitle:@"Subtitles" image:@"captions.bubble.fill" fraction:-1
-                             left:@"button on the right" right:nil hold:NO];
+            [self->_hud showTitle:@"Fansub subtitles" image:@"captions.bubble.fill" fraction:-1
+                             left:@"in Audio & Subtitles" right:nil hold:NO];
         });
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -361,8 +348,6 @@ typedef NS_ENUM(NSInteger, NXPick) {
     _subtitleView = nil;
     [_hud removeFromSuperview];
     _hud = nil;
-    [_button removeFromSuperview];
-    _button = nil;
     [_volumeView removeFromSuperview];
     _volumeView = nil;
     for (UIGestureRecognizer* g in _gestures) {
@@ -371,7 +356,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     _gestures = nil;
     _playerLayer = nil;
     _host = nil;
-    _controlsAnchor = nil;
+    _exclusive = nil;
     _pan = NXPanNone;
 }
 
@@ -400,35 +385,39 @@ static BOOL NXVisible(UIView* v) {
     return YES;
 }
 
-// One walk over the player window's views: the "Audio & Subtitles" control (its
-// visibility tells when Netflix's controls are up) and the "S1:E2" title.
+// One walk over the app's views: Netflix's Audio & Subtitles screen (its "Audio"
+// and "Subtitles" headings) gets our section; the "S1:E2" title names the episode.
 - (void)lookAtNetflixViews {
-    UIWindow* window = _host.window;
-    if (!window) {
-        return;
-    }
     static NSRegularExpression* episodePattern;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         episodePattern = [NSRegularExpression regularExpressionWithPattern:@"\\bS(\\d+)\\s*:\\s*E(\\d+)\\b" options:0 error:nil];
     });
-    UIView* anchor = nil;
+    UIView* audio = nil;
+    UIView* subtitles = nil;
     NSString* episode = nil;
-    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:window];
+    NSMutableArray<UIView*>* stack = [NSMutableArray array];
+    for (UIWindow* w in [self windows]) {
+        if (!w.hidden) {
+            [stack addObject:w];
+        }
+    }
     NSUInteger visited = 0;
-    while (stack.count && visited < 4000) {
+    while (stack.count && visited < 6000) {
         UIView* v = stack.lastObject;
         [stack removeLastObject];
         visited++;
-        if (v == _hud || v == _button || v == _subtitleView || v == _volumeView) {
+        if (v == _hud || v == _subtitleView || v == _volumeView || v == _panel) {
             continue;
         }
-        NSString* text = NXTextOf(v);
-        if (text.length) {
-            if (!anchor && [text rangeOfString:@"Subtitles" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                anchor = v;
+        if ([v isKindOfClass:UILabel.class]) {
+            NSString* text = NXTextOf(v);
+            if (!audio && [text isEqualToString:@"Audio"] && NXVisible(v)) {
+                audio = v;
+            } else if (!subtitles && [text isEqualToString:@"Subtitles"] && NXVisible(v)) {
+                subtitles = v;
             }
-            if (!episode) {
+            if (!episode && text.length) {
                 NSTextCheckingResult* m = [episodePattern firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
                 if (m) {
                     episode = [NSString stringWithFormat:@"S%02ldE%02ld",
@@ -439,12 +428,58 @@ static BOOL NXVisible(UIView* v) {
         }
         [stack addObjectsFromArray:v.subviews];
     }
-    _controlsAnchor = anchor;
+    if (audio && subtitles) {
+        [self placePanelWithAudio:audio subtitles:subtitles];
+    }
     if (episode && ![episode isEqualToString:_episode]) {
         NXLog(@"Netflix shows %@", episode);
         _episode = episode;
         [self autoLoadForEpisode:episode];
     }
+}
+
+// Puts our section in the Audio column, under Netflix's audio list.
+- (void)placePanelWithAudio:(UIView*)audio subtitles:(UIView*)subtitles {
+    UIView* root = audio.superview;
+    while (root && ![subtitles isDescendantOfView:root]) {
+        root = root.superview;
+    }
+    if (!root) {
+        return;
+    }
+    if (!_panel) {
+        _panel = [NXPanel new];
+        _panel.actions = self;
+    }
+    if (_panel.superview != root) {
+        [root addSubview:_panel];
+        NXLog(@"Fansub section added to Netflix's Audio & Subtitles screen (%@)", NSStringFromClass(root.class));
+    }
+    [self refreshPanel];
+    CGRect a = [audio convertRect:audio.bounds toView:root];
+    CGRect s = [subtitles convertRect:subtitles.bounds toView:root];
+    CGFloat width = MAX(260, CGRectGetMinX(s) - CGRectGetMinX(a) - 40);
+    CGSize size = [_panel systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height)
+                        withHorizontalFittingPriority:UILayoutPriorityRequired
+                              verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    CGFloat bottom = root.bounds.size.height - MAX(root.safeAreaInsets.bottom, 16) - 16;
+    CGFloat y = MAX(CGRectGetMaxY(a) + 120, bottom - size.height);  // clear of a few audio tracks
+    CGRect frame = CGRectMake(CGRectGetMinX(a), y, width, size.height);
+    if (!CGRectEqualToRect(_panel.frame, frame)) {
+        _panel.frame = frame;
+    }
+    [root bringSubviewToFront:_panel];
+}
+
+- (void)refreshPanel {
+    if (!_panel) {
+        return;
+    }
+    _panel.subtitleName = _subtitles.loaded ? _subtitleName : nil;
+    _panel.delay = _delay;
+    _panel.folderName = _folder.lastPathComponent;
+    _panel.netflixShown = [self showNetflixToo];
+    [_panel refresh];
 }
 
 - (void)logScreen {
@@ -464,8 +499,7 @@ static BOOL NXVisible(UIView* v) {
         [stack addObjectsFromArray:v.subviews];
     }
     NXLog(@"player screen texts: %@", [texts componentsJoinedByString:@" | "]);
-    NXLog(@"controls anchor: %@; Netflix subtitle layers: %lu", NSStringFromClass([_controlsAnchor class]),
-          (unsigned long)_netflixSubtitleLayers.count);
+    NXLog(@"Netflix subtitle layers: %lu", (unsigned long)_netflixSubtitleLayers.count);
 }
 
 // Netflix's own subtitles are drawn in layers named like FigSubtitleCALayer near
@@ -520,29 +554,9 @@ static BOOL NXVisible(UIView* v) {
     [CATransaction setDisableActions:YES];
     if (_frame % 6 == 0) {
         [self setNetflixSubtitlesHidden:_subtitles.loaded && ![self showNetflixToo]];
-        [self updateButton];
     }
     [self drawSubtitles:playerLayer host:host];
     [CATransaction commit];
-}
-
-- (void)updateButton {
-    BOOL show;
-    UIView* anchor = _controlsAnchor;
-    if (anchor) {
-        show = NXVisible(anchor);
-    } else {
-        // Netflix's controls not recognised: show after a tap, for a few seconds.
-        show = CACurrentMediaTime() < _fallbackButtonUntil;
-    }
-    CGFloat alpha = show ? 1 : 0;
-    if (_button.alpha != alpha) {
-        [UIView animateWithDuration:0.2 animations:^{
-            self->_button.alpha = alpha;
-        }];
-    }
-    _button.userInteractionEnabled = show;
-    [_button.superview bringSubviewToFront:_button];
 }
 
 - (void)drawSubtitles:(AVPlayerLayer*)playerLayer host:(UIView*)host {
@@ -627,6 +641,7 @@ static BOOL NXVisible(UIView* v) {
             self->_subtitleName = url.lastPathComponent;
             self->_delay = [self savedDelayFor:self->_subtitleName];
             self->_subtitleView.layer.contents = nil;
+            [self refreshPanel];
             if (announce) {
                 [NXHaptics success];
                 [self->_hud showTitle:@"Subtitles on" image:@"captions.bubble.fill" fraction:-1
@@ -664,6 +679,7 @@ static BOOL NXVisible(UIView* v) {
     [NSFileManager.defaultManager removeItemAtURL:[self storeFolder] error:nil];
     _subtitleView.layer.contents = nil;
     [self setNetflixSubtitlesHidden:NO];
+    [self refreshPanel];
     [NXHaptics bump];
     [_hud showTitle:@"Subtitles off" image:@"captions.bubble" fraction:-1 left:nil right:nil hold:NO];
 }
@@ -747,8 +763,6 @@ static BOOL NXVisible(UIView* v) {
     UILongPressGestureRecognizer* hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(held:)];
     hold.minimumPressDuration = 0.5;
 
-    UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)];
-
     UITapGestureRecognizer* twoTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(twoFingerTapped:)];
     twoTap.numberOfTouchesRequired = 2;
 
@@ -756,18 +770,24 @@ static BOOL NXVisible(UIView* v) {
     twoPan.minimumNumberOfTouches = 2;
     twoPan.maximumNumberOfTouches = 2;
 
-    UILongPressGestureRecognizer* twoHold = [[UILongPressGestureRecognizer alloc] initWithTarget:self
-                                                                                         action:@selector(twoFingerHeld:)];
-    twoHold.numberOfTouchesRequired = 2;
-    twoHold.minimumPressDuration = 0.6;
-
-    _gestures = @[ pan, hold, tap, twoTap, twoPan, twoHold ];
+    _gestures = @[ pan, hold, twoTap, twoPan ];
+    _exclusive = @[ pan, hold ];
     for (UIGestureRecognizer* g in _gestures) {
         g.delegate = self;
-        g.cancelsTouchesInView = NO;  // Netflix keeps getting its touches
+        // Once one of ours starts, Netflix's views get touchesCancelled, so a seek
+        // or a hold does not also show Netflix's controls when the finger lifts.
+        g.cancelsTouchesInView = YES;
         g.delaysTouchesEnded = NO;
         [window addGestureRecognizer:g];
     }
+}
+
+// Netflix's taps (show controls, double-tap skip) wait until our swipe / hold has
+// failed, which happens as soon as a finger lifts without moving.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture
+    shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer*)other {
+    return [_exclusive containsObject:gesture] && ![_gestures containsObject:other] &&
+           [other isKindOfClass:UITapGestureRecognizer.class] && other.view.window == _host.window;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture shouldReceiveTouch:(UITouch*)touch {
@@ -777,7 +797,7 @@ static BOOL NXVisible(UIView* v) {
     }
     // Netflix's buttons, sliders and menus (and our button) keep their touches.
     for (UIView* v = touch.view; v; v = v.superview) {
-        if ([v isKindOfClass:UIControl.class] || [v isKindOfClass:UITableView.class] || v == _button) {
+        if ([v isKindOfClass:UIControl.class] || [v isKindOfClass:UITableView.class] || v == _panel) {
             return NO;
         }
     }
@@ -822,13 +842,6 @@ static BOOL NXVisible(UIView* v) {
     CMTime tolerance = exact ? kCMTimeZero : CMTimeMakeWithSeconds(1, 600);
     [self.player seekToTime:time toleranceBefore:tolerance toleranceAfter:tolerance completionHandler:^(BOOL done){
     }];
-}
-
-- (void)tapped:(UITapGestureRecognizer*)tap {
-    // Only matters when Netflix's controls could not be recognised.
-    if (!_controlsAnchor) {
-        _fallbackButtonUntil = CACurrentMediaTime() < _fallbackButtonUntil ? 0 : CACurrentMediaTime() + kFallbackButtonTime;
-    }
 }
 
 - (void)panned:(UIPanGestureRecognizer*)pan {
@@ -919,7 +932,7 @@ static BOOL NXVisible(UIView* v) {
         }
         case NXPanVolume: {
             float volume = (float)MAX(0, MIN(1, _panStart - move.y / size.height * 1.2));
-            [self hapticFor:volume step:0.05 min:0 max:1];
+            [self hapticFor:volume step:0.01 min:0 max:1];
             [self setSystemVolume:volume];
             [_hud showTitle:[NSString stringWithFormat:@"%.0f%%", volume * 100]
                       image:volume <= 0 ? @"speaker.slash.fill" : @"speaker.wave.2.fill"
@@ -931,7 +944,7 @@ static BOOL NXVisible(UIView* v) {
         }
         case NXPanBrightness: {
             double brightness = MAX(0, MIN(1, _panStart - move.y / size.height * 1.2));
-            [self hapticFor:brightness step:0.05 min:0 max:1];
+            [self hapticFor:brightness step:0.01 min:0 max:1];
             UIScreen.mainScreen.brightness = brightness;
             [_hud showTitle:[NSString stringWithFormat:@"%.0f%%", brightness * 100]
                       image:@"sun.max.fill"
@@ -977,10 +990,8 @@ static BOOL NXVisible(UIView* v) {
     [NXHaptics bump];
     if (player.rate > 0) {
         [player pause];
-        [_hud showTitle:@"Paused" image:@"pause.fill" fraction:-1 left:nil right:nil hold:NO];
     } else {
         [player play];
-        [_hud showTitle:@"Playing" image:@"play.fill" fraction:-1 left:nil right:nil hold:NO];
     }
 }
 
@@ -1011,6 +1022,7 @@ static BOOL NXVisible(UIView* v) {
         case UIGestureRecognizerStateEnded:
         case UIGestureRecognizerStateCancelled:
             [self saveDelay];
+            [self refreshPanel];
             [_hud hideSoon];
             break;
         default:
@@ -1027,18 +1039,6 @@ static BOOL NXVisible(UIView* v) {
                hold:hold];
 }
 
-- (void)twoFingerHeld:(UILongPressGestureRecognizer*)hold {
-    if (hold.state == UIGestureRecognizerStateBegan) {
-        [self showMenu];
-    }
-}
-
-- (void)buttonTapped {
-    [self showMenu];
-}
-
-#pragma mark - Menu
-
 - (UIViewController*)topController {
     UIViewController* top = _host.window.rootViewController ?: [self windows].firstObject.rootViewController;
     while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
@@ -1047,77 +1047,34 @@ static BOOL NXVisible(UIView* v) {
     return top;
 }
 
-- (void)showMenu {
-    UIViewController* host = [self topController];
-    if (!host || [host isKindOfClass:UIAlertController.class] ||
-        [host isKindOfClass:UIDocumentPickerViewController.class]) {
-        return;
-    }
-    [NXHaptics bump];
-    BOOL loaded = _subtitles.loaded;
-    NSMutableArray* lines = [NSMutableArray array];
-    if (loaded) {
-        [lines addObject:[NSString stringWithFormat:@"Delay %+.1f s", _delay]];
-    }
-    if (_folder) {
-        [lines addObject:[NSString stringWithFormat:@"Folder \"%@\" loads each episode%@", _folder.lastPathComponent,
-                                                    _episode ? [NSString stringWithFormat:@" (now %@)", _episode] : @""]];
-    }
-    if (!loaded && !_folder) {
-        [lines addObject:@"Load an .ass, .srt or .vtt file, or choose a folder of them to load each episode "
-                         @"automatically."];
-    }
-    UIAlertController* menu =
-        [UIAlertController alertControllerWithTitle:loaded ? _subtitleName.stringByDeletingPathExtension : @"Your subtitles"
-                                            message:[lines componentsJoinedByString:@"\n"]
-                                     preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
-    void (^add)(NSString*, UIAlertActionStyle, void (^)(void)) = ^(NSString* title, UIAlertActionStyle style, void (^run)(void)) {
-        [menu addAction:[UIAlertAction actionWithTitle:title style:style handler:^(UIAlertAction* a) {
-                  run();
-              }]];
-    };
-    add(@"Load Subtitle File…", UIAlertActionStyleDefault, ^{
-        [weakSelf showPicker:NXPickSubtitles];
-    });
-    add(_folder ? @"Change Subtitle Folder…" : @"Choose Subtitle Folder…", UIAlertActionStyleDefault, ^{
-        [weakSelf showPicker:NXPickFolder];
-    });
-    if (loaded) {
-        add(@"Delay −0.5 s (earlier)", UIAlertActionStyleDefault, ^{
-            [weakSelf nudgeDelay:-0.5];
-        });
-        add(@"Delay +0.5 s (later)", UIAlertActionStyleDefault, ^{
-            [weakSelf nudgeDelay:0.5];
-        });
-        add(@"Reset Delay", UIAlertActionStyleDefault, ^{
-            [weakSelf nudgeDelay:NAN];
-        });
-        add([self showNetflixToo] ? @"Hide Netflix's Subtitles" : @"Show Netflix's Subtitles Too", UIAlertActionStyleDefault, ^{
-            [weakSelf toggleNetflixSubtitles];
-        });
-        add(@"Turn Off Subtitles", UIAlertActionStyleDestructive, ^{
-            [weakSelf turnOffSubtitles];
-        });
-    }
-    if (_folder) {
-        add(@"Stop Using the Folder", UIAlertActionStyleDestructive, ^{
-            [weakSelf forgetFolder];
-        });
-    }
-    add(@"Share Debug Log", UIAlertActionStyleDefault, ^{
-        [weakSelf shareLog];
-    });
-    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    menu.popoverPresentationController.sourceView = host.view;
-    menu.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMaxX(host.view.bounds) - 40,
-                                                               CGRectGetMidY(host.view.bounds), 1, 1);
-    [host presentViewController:menu animated:YES completion:nil];
+#pragma mark - Fansub section actions
+
+- (void)panelLoadFile {
+    [self showPicker:NXPickSubtitles];
+}
+- (void)panelChooseFolder {
+    [self showPicker:NXPickFolder];
+}
+- (void)panelForgetFolder {
+    [self forgetFolder];
+}
+- (void)panelNudgeDelay:(double)step {
+    [self nudgeDelay:step];
+}
+- (void)panelToggleNetflix {
+    [self toggleNetflixSubtitles];
+}
+- (void)panelTurnOff {
+    [self turnOffSubtitles];
+}
+- (void)panelShareLog {
+    [self shareLog];
 }
 
 - (void)nudgeDelay:(double)step {
     _delay = isnan(step) ? 0 : round((_delay + step) * 10) / 10;
     [self saveDelay];
+    [self refreshPanel];
     [NXHaptics tick];
     [self showDelayHUD:NO];
 }
@@ -1126,6 +1083,7 @@ static BOOL NXVisible(UIView* v) {
     BOOL show = ![self showNetflixToo];
     [NSUserDefaults.standardUserDefaults setBool:show forKey:kShowNetflixKey];
     [self setNetflixSubtitlesHidden:!show];
+    [self refreshPanel];
     [NXHaptics tick];
     [_hud showTitle:show ? @"Netflix's subtitles shown" : @"Netflix's subtitles hidden"
               image:show ? @"eye" : @"eye.slash"
@@ -1139,6 +1097,7 @@ static BOOL NXVisible(UIView* v) {
     [_folder stopAccessingSecurityScopedResource];
     _folder = nil;
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kFolderKey];
+    [self refreshPanel];
     [NXHaptics bump];
     [_hud showTitle:@"Folder removed" image:@"folder" fraction:-1 left:nil right:nil hold:NO];
 }
@@ -1180,6 +1139,7 @@ static BOOL NXVisible(UIView* v) {
     _folder = folder;  // keep the access for this run
     [NSUserDefaults.standardUserDefaults setObject:bookmark forKey:kFolderKey];
     NXLog(@"subtitle folder chosen: %@", folder.path);
+    [self refreshPanel];
     [NXHaptics success];
     NSURL* match = _episode ? [self fileInFolderForEpisode:_episode] : nil;
     [_hud showTitle:@"Folder set"
