@@ -1,0 +1,19 @@
+ARCHS = arm64
+TARGET := iphone:clang:16.5:15.0
+
+include $(THEOS)/makefiles/common.mk
+
+# A plain dylib to inject into a sideloaded Netflix IPA. It hooks no Netflix
+# method and links neither Substrate nor anything outside the IPA: libass and its
+# dependencies are built by ci/build-libass.sh and linked in statically.
+LIBRARY_NAME = NXSubs
+
+LIBASS_PREFIX ?= $(CURDIR)/libass-ios
+
+NXSubs_FILES = Tweak.m NXSubtitles.m NXHUD.m NXLog.m
+NXSubs_FRAMEWORKS = Foundation UIKit QuartzCore AVFoundation MediaPlayer UniformTypeIdentifiers CoreText CoreGraphics CoreFoundation
+NXSubs_CFLAGS = -fobjc-arc -Wno-error -I$(LIBASS_PREFIX)/include
+NXSubs_LDFLAGS = -Wl,-install_name,@rpath/NXSubs.dylib -L$(LIBASS_PREFIX)/lib \
+	-lass -lharfbuzz -lfribidi -lfreetype -lc++ -lz -liconv
+
+include $(THEOS_MAKE_PATH)/library.mk
