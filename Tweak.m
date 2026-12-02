@@ -1497,8 +1497,8 @@ static UIView* NXControllerViewHolding(UIView* view) {
 #pragma mark - A row in Netflix's real Subtitles list
 
 // Netflix 26.7.0 exposes these option objects and methods in its shipped
-// Objective-C metadata. Only the arrays crossing the player/UI boundary are
-// changed. Netflix's manifest and stream resolver never see the fansub row.
+// Objective-C metadata. Only arrays returned by the player/subtitle-controller
+// API are changed; Netflix's manifest and stored track collections are not.
 typedef struct {
     __unsafe_unretained Class cls;
     SEL selector;
@@ -1513,6 +1513,7 @@ static id NXFansubOption;
 static id NXFansubOptionV3;
 static char NXOffOptionAssociation;
 static NSUInteger NXSelectingFansubOff;
+static NSMutableSet* NXAvailableLogClasses;
 
 static id NXOptionValue(id option, NSString* key) {
     @try {
@@ -1676,6 +1677,15 @@ static NSArray* NXAvailableOptions(id self, SEL selector) {
     if (options.count) {
         NXLastSubtitleOptions = options;
     }
+    if (!NXAvailableLogClasses) {
+        NXAvailableLogClasses = [NSMutableSet new];
+    }
+    NSString* name = NSStringFromClass(object_getClass(self));
+    if (![NXAvailableLogClasses containsObject:name]) {
+        [NXAvailableLogClasses addObject:name];
+        NXLog(@"real Subtitles row: %@ supplied %lu options (fansub included: %@)", name,
+              (unsigned long)options.count, NXFansubOptionIn(options) ? @"yes" : @"no");
+    }
     return options;
 }
 
@@ -1768,7 +1778,7 @@ static void NXInstallRealTrackHooks(void) {
         NXHookMethod(internal, @selector(playerController:subtitleOptionChanged:forAvailableSubtitleOptions:),
                      (IMP)NXPlayerSelectionChanged);
 
-        for (NSString* name in @[ @"SP2", @"PlaygraphPathPlayer", @"OfflinePlayback" ]) {
+        for (NSString* name in @[ @"AudioSubtitleManager", @"AudioSubtitleManagerV3", @"SP2", @"PlaygraphPathPlayer", @"OfflinePlayback" ]) {
             Class cls = NSClassFromString(name);
             NXHookMethod(cls, @selector(availableSubtitleOptions), (IMP)NXAvailableOptions);
             NXHookMethod(cls, @selector(selectedSubtitleOption), (IMP)NXSelectedOption);
