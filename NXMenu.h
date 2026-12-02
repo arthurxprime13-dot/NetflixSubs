@@ -1,0 +1,41 @@
+//  The Fansub menu: a floating Liquid Glass panel opened from the tweak's button in
+//  Netflix's top bar (next to cast / picture in picture / lock), laid out like a
+//  player settings menu:
+//
+//      Subtitles ─────────────────────────────
+//      [cc]  Fansub Track                  (switch)
+//            Dragon Maid S01E01
+//      [↓]   Import Subtitles                    ›
+//      [📁]  Episode Folder                   Stop
+//            Dragon Maid S1 subs
+//      Timing ────────────────────────────────
+//      [⏱]  Delay                     (−) +1.0 s (+)
+//      Help ──────────────────────────────────
+//      [📄]  Share Debug Log                     ›
+
+#import <UIKit/UIKit.h>
+
+@protocol NXPanelActions <NSObject>
+- (void)panelSelectOff;
+- (void)panelSelectTrack;
+- (void)panelImport;
+- (void)panelChooseFolder;
+- (void)panelForgetFolder;
+- (void)panelNudgeDelay:(double)step;  // NAN resets
+- (void)panelShareLog;
+- (void)panelClose;
+@end
+
+@interface NXMenu : UIView
+@property (nonatomic, weak) id<NXPanelActions> actions;
+
+// What the menu shows; call -refresh after changing these.
+@property (nonatomic, copy) NSString* trackName;  // the loaded file, nil if none
+@property (nonatomic) BOOL trackOn;               // the fansub track is selected
+@property (nonatomic) double delay;
+@property (nonatomic, copy) NSString* folderName;  // nil: no folder
+- (void)refresh;
+
+// The menu's size for a width, no taller than maxHeight (it scrolls beyond that).
+- (CGSize)sizeForWidth:(CGFloat)width maxHeight:(CGFloat)maxHeight;
+@end

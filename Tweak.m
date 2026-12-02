@@ -31,7 +31,7 @@
 #import "NXSubtitles.h"
 #import "NXHUD.h"
 #import "NXLog.h"
-#import "NXPanel.h"
+#import "NXMenu.h"
 
 static const NSTimeInterval kScanInterval = 0.5;
 static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole screen
@@ -43,7 +43,7 @@ static NSString* const kLastDelayKey = @"NXSubsLastDelay";    // starting delay 
 static NSString* const kCurrentKey = @"NXSubsCurrentName";    // manually loaded file, restored at launch
 static NSString* const kFolderKey = @"NXSubsFolderBookmark";  // folder for per-episode auto-loading
 static NSString* const kOffKey = @"NXSubsTrackOff";  // the fansub track is switched off (file kept)
-static NSString* const kHintKey = @"NXSubsHintShown3";
+static NSString* const kHintKey = @"NXSubsHintShown4";
 
 static void NXInstallRealTrackHooks(void);
 static void NXSynchronizeRealTrack(BOOL fansubOn);
@@ -142,7 +142,16 @@ typedef NS_ENUM(NSInteger, NXPick) {
     MPVolumeView* _volumeView;
 
     // Netflix's own screens / subtitles, found by looking, never hooked.
-    NXPanel* _panel;  // our track list, placed in Netflix's Audio & Subtitles screen
+    // Our button in Netflix's top bar (after cast / picture in picture / lock) and
+    // the Fansub menu it opens.
+    UIButton* _menuButton;
+    NXMenu* _menu;
+    UIView* _menuShield;                  // catches a tap outside the open menu
+    __weak UIView* _topAnchor;            // a Netflix top-bar button found by its label
+    __weak UIView* _menuButtonMirror;     // the Netflix view whose fade our button copies
+    __weak UIView* _menuButtonMirrorStop; // ...counting its opacity up to this view
+    NSHashTable<UIView*>* _shifted;       // Netflix's buttons moved left to make room
+    NSString* _topBarLog;
     __weak UIView* _panelRoot;            // Netflix's Audio & Subtitles view holding it
     CGRect _subtitlesHeading;             // Netflix's "Subtitles" heading, in _panelRoot
     NSString* _lastScreenLog;             // what was last logged about Netflix's screens
@@ -184,6 +193,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     if (self) {
         _subtitles = [NXSubtitles new];
         _netflixSubtitleLayers = [NSHashTable weakObjectsHashTable];
+        _shifted = [NSHashTable weakObjectsHashTable];
         _folder = [self openSavedFolder];
         [self restoreSubtitles];
     }
@@ -269,6 +279,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
         return;
     }
     [self findNetflixSubtitleLayers];
+    [self placeMenuButton];
 }
 
 // The real player is a landscape screen filled edge to edge in one direction (a 16:9
@@ -366,7 +377,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:kHintKey];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self->_hud showTitle:@"Fansub subtitles" image:@"captions.bubble.fill" fraction:-1
-                             left:@"in Audio & Subtitles" right:nil hold:NO];
+                             left:@"top-right button" right:nil hold:NO];
         });
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -376,6 +387,8 @@ typedef NS_ENUM(NSInteger, NXPick) {
 
 - (void)detach {
     [self setNetflixSubtitlesHidden:NO];
+    [self closeMenu];
+    [self removeMenuButton];
     [_displayLink invalidate];
     _displayLink = nil;
     [_subtitleView removeFromSuperview];
@@ -462,7 +475,7 @@ static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSM
             UIView* v = stack.lastObject;
             [stack removeLastObject];
             visited++;
-            if (v == _hud || v == _subtitleView || v == _volumeView || v == _panel || v.hidden || v.alpha < 0.05) {
+            if (v == _hud || v == _subtitleView || v == _volumeView || v == _menu || v == _menuShield || v == _menuButton || v.hidden || v.alpha < 0.05) {
                 continue;
             }
             if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIButton.class]) {
@@ -522,7 +535,7 @@ static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSM
             }
         }
         [self placePanelWithAudio:audio subtitles:subtitles close:close];
-    } else if (_panel.superview && ++_panelMisses >= 3) {
+    } else if (_panelRoot && ++_panelMisses >= 3) {
         // Netflix's whole player is one SwiftUI view, so our list would otherwise
         // stay on the player after the Audio & Subtitles screen closes. (Three misses:
         // SwiftUI sometimes reports its text a moment late.)
@@ -589,32 +602,21 @@ static UIView* NXControllerViewHolding(UIView* view) {
 }
 
 - (void)removePanel {
-    [_panel removeFromSuperview];
     [_netflixPick.view removeGestureRecognizer:_netflixPick];
     _netflixPick = nil;
     _panelRoot = nil;
     _panelMisses = 0;
 }
 
-// Puts our list in the Audio column, under Netflix's audio list.
+// Remembers where Netflix's Audio & Subtitles screen and its Subtitles column are,
+// so picking a Netflix language there switches the fansub track off.
 - (void)placePanelWithAudio:(NXItem*)audio subtitles:(NXItem*)subtitles close:(NXItem*)close {
     UIView* root = NXControllerViewHolding(audio.view);
     if (!root || !root.window) {
         return;
     }
-    if (!_panel) {
-        _panel = [NXPanel new];
-        _panel.actions = self;
-    }
-    if (_panel.superview != root) {
-        [root addSubview:_panel];
-        NXLog(@"Fansub list added to Netflix's Audio & Subtitles screen (%@ in %@)", NSStringFromClass(root.class),
-              NSStringFromClass(root.nextResponder.class));
-    }
     _panelRoot = root;
-    CGRect a = [root convertRect:audio.frame fromView:root.window];
-    CGRect s = [root convertRect:subtitles.frame fromView:root.window];
-    _subtitlesHeading = s;
+    _subtitlesHeading = [root convertRect:subtitles.frame fromView:root.window];
     _closeButton = close ? CGRectInset([root convertRect:close.frame fromView:root.window], -12, -12) : CGRectZero;
     if (_netflixPick.view != root) {
         [_netflixPick.view removeGestureRecognizer:_netflixPick];
@@ -624,29 +626,17 @@ static UIView* NXControllerViewHolding(UIView* view) {
         _netflixPick.delegate = self;
         [root addGestureRecognizer:_netflixPick];
     }
-    [self refreshPanel];
-    CGFloat width = MAX(260, CGRectGetMinX(s) - CGRectGetMinX(a) - 40);
-    CGSize size = [_panel systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height)
-                        withHorizontalFittingPriority:UILayoutPriorityRequired
-                              verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat bottom = root.bounds.size.height - MAX(root.safeAreaInsets.bottom, 16) - 16;
-    CGFloat y = MAX(CGRectGetMaxY(a) + 120, bottom - size.height);  // clear of a few audio tracks
-    CGRect frame = CGRectMake(CGRectGetMinX(a), y, width, size.height);
-    if (!CGRectEqualToRect(_panel.frame, frame)) {
-        _panel.frame = frame;
-    }
-    [root bringSubviewToFront:_panel];
 }
 
 - (void)refreshPanel {
-    if (!_panel) {
+    if (!_menu) {
         return;
     }
-    _panel.trackName = _subtitles.loaded ? _subtitleName : nil;
-    _panel.trackOn = [self trackOn];
-    _panel.delay = _delay;
-    _panel.folderName = _folder.lastPathComponent;
-    [_panel refresh];
+    _menu.trackName = _subtitles.loaded ? _subtitleName : nil;
+    _menu.trackOn = [self trackOn];
+    _menu.delay = _delay;
+    _menu.folderName = _folder.lastPathComponent;
+    [_menu refresh];
 }
 
 #pragma mark - Switching between the fansub track and Netflix's
@@ -855,6 +845,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     _frame++;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    [self mirrorMenuButton];
     if (_frame % 6 == 0) {
         [self setNetflixSubtitlesHidden:[self trackOn]];
     }
@@ -1087,15 +1078,15 @@ static UIView* NXControllerViewHolding(UIView* view) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture shouldReceiveTouch:(UITouch*)touch {
     if (gesture == _netflixPick) {
-        return ![touch.view isDescendantOfView:_panel];  // Netflix's rows, not ours
+        return YES;
     }
     UIView* host = _host;
-    if (!host || !_playerLayer || host.window != gesture.view) {
-        return NO;
+    if (!host || !_playerLayer || host.window != gesture.view || _menu.superview) {
+        return NO;  // (no swipes while the Fansub menu is open)
     }
     // Netflix's buttons, sliders and menus (and our button) keep their touches.
     for (UIView* v = touch.view; v; v = v.superview) {
-        if ([v isKindOfClass:UIControl.class] || [v isKindOfClass:UITableView.class] || v == _panel) {
+        if ([v isKindOfClass:UIControl.class] || [v isKindOfClass:UITableView.class] || v == _menu) {
             return NO;
         }
     }
@@ -1345,6 +1336,308 @@ static UIView* NXControllerViewHolding(UIView* view) {
     return top;
 }
 
+#pragma mark - Our button in Netflix's top bar, and the Fansub menu
+
+static BOOL NXIsTopBarLabel(NSString* label) {
+    if (!label.length) {
+        return NO;
+    }
+    return [label hasPrefix:@"Cast"] || [label rangeOfString:@"Lock" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+           [label rangeOfString:@"Picture in Picture" options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+// A view's frame in its superview as laid out, ignoring the transform we give it.
+static CGRect NXLaidOutFrame(UIView* v) {
+    CGSize size = v.bounds.size;
+    CGPoint anchor = v.layer.anchorPoint;
+    return CGRectMake(v.center.x - size.width * anchor.x, v.center.y - size.height * anchor.y, size.width, size.height);
+}
+
+// How visible a view is (its own fade and its ancestors'), up to `stop`.
+static CGFloat NXOpacity(UIView* view, UIView* stop) {
+    CGFloat opacity = 1;
+    for (UIView* v = view; v && v != stop; v = v.superview) {
+        if (v.hidden) {
+            return 0;
+        }
+        CALayer* shown = v.layer.presentationLayer ?: v.layer;
+        opacity *= shown.opacity;
+    }
+    return opacity;
+}
+
+// Netflix's top-right buttons (cast, picture in picture, lock), found by their
+// accessibility labels; the rightmost labelled one.
+- (UIView*)findTopBarAnchorIn:(UIWindow*)window {
+    CGSize size = window.bounds.size;
+    UIView* best = nil;
+    CGFloat bestX = -1;
+    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:window];
+    NSUInteger visited = 0;
+    while (stack.count && visited < 6000) {
+        UIView* v = stack.lastObject;
+        [stack removeLastObject];
+        visited++;
+        if (v.hidden || v == _menuButton || v == _menu || v == _menuShield || v == _hud || v == _subtitleView) {
+            continue;
+        }
+        if (NXIsTopBarLabel(v.accessibilityLabel)) {
+            CGRect f = [v convertRect:v.bounds toView:window];
+            if (CGRectGetMidY(f) < size.height * 0.3 && CGRectGetMidX(f) > size.width * 0.5 && f.size.width < 120 &&
+                CGRectGetMidX(f) > bestX) {
+                best = v;
+                bestX = CGRectGetMidX(f);
+            }
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return best;
+}
+
+// The buttons in a row with `anchor` (siblings at the same height, on the right half
+// of the screen), left to right. Goes up a level while the anchor is alone in its
+// superview (a button wrapped in its own container).
+- (NSArray<UIView*>*)topBarRowWith:(UIView*)anchor container:(UIView* __autoreleasing*)container {
+    UIWindow* window = anchor.window;
+    UIView* a = anchor;
+    for (int level = 0; level < 3 && a.superview; level++) {
+        UIView* parent = a.superview;
+        CGRect af = NXLaidOutFrame(a);
+        NSMutableArray<UIView*>* row = [NSMutableArray array];
+        for (UIView* s in parent.subviews) {
+            if (s == _menuButton || s.hidden) {
+                continue;
+            }
+            CGRect sf = NXLaidOutFrame(s);
+            CGFloat midX = [parent convertPoint:CGPointMake(CGRectGetMidX(sf), 0) toView:window].x;
+            if (fabs(CGRectGetMidY(sf) - CGRectGetMidY(af)) < 12 && sf.size.width < 140 &&
+                sf.size.height < af.size.height * 1.6 + 8 && midX > window.bounds.size.width * 0.5) {
+                [row addObject:s];
+            }
+        }
+        if (row.count >= 2) {
+            [row sortUsingComparator:^NSComparisonResult(UIView* x, UIView* y) {
+                return CGRectGetMinX(NXLaidOutFrame(x)) < CGRectGetMinX(NXLaidOutFrame(y)) ? NSOrderedAscending : NSOrderedDescending;
+            }];
+            *container = parent;
+            return row;
+        }
+        a = parent;
+    }
+    *container = anchor.superview;
+    return @[ anchor ];
+}
+
+- (UIButton*)makeMenuButtonLike:(UIView*)netflixButton {
+    CGFloat icon = 24;
+    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:netflixButton];
+    while (stack.count) {  // size the icon like Netflix's own
+        UIView* v = stack.lastObject;
+        [stack removeLastObject];
+        if ([v isKindOfClass:UIImageView.class] && v.bounds.size.height >= 12) {
+            icon = MIN(v.bounds.size.height, 30);
+            break;
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    UIImageSymbolConfiguration* config = [UIImageSymbolConfiguration configurationWithPointSize:round(icon * 0.82)
+                                                                                         weight:UIImageSymbolWeightRegular];
+    UIImage* image = [UIImage systemImageNamed:@"switch.2" withConfiguration:config]
+                         ?: [UIImage systemImageNamed:@"slider.horizontal.3" withConfiguration:config];
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeCustom];
+    [button setImage:[image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+    button.tintColor = UIColor.whiteColor;
+    button.accessibilityLabel = @"Fansub Settings";
+    [button addTarget:self action:@selector(menuButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+// Puts our button right of Netflix's last top-bar button and moves Netflix's buttons
+// one slot to the left, so the row keeps its right margin. In a stack view the stack
+// does the moving. Without Netflix's buttons, mirrors the close button at the right.
+- (void)placeMenuButton {
+    UIWindow* window = _host.window;
+    if (!window) {
+        return;
+    }
+    if (!_topAnchor.window || _topAnchor.window != window || _topAnchor.hidden) {
+        _topAnchor = [self findTopBarAnchorIn:window];
+    }
+    UIView* anchor = _topAnchor;
+    NSString* summary;
+    if (anchor) {
+        UIView* container = nil;
+        NSArray<UIView*>* row = [self topBarRowWith:anchor container:&container];
+        UIView* last = row.lastObject;
+        if (!_menuButton) {
+            _menuButton = [self makeMenuButtonLike:last];
+        }
+        if ([container isKindOfClass:UIStackView.class]) {
+            UIStackView* bar = (UIStackView*)container;
+            if (_menuButton.superview != bar) {
+                [_menuButton removeFromSuperview];
+                [bar addArrangedSubview:_menuButton];
+                [_menuButton.widthAnchor constraintEqualToConstant:NXLaidOutFrame(last).size.width].active = YES;
+            }
+            summary = [NSString stringWithFormat:@"added to Netflix's stack of %lu buttons", (unsigned long)row.count];
+        } else {
+            CGRect slot = NXLaidOutFrame(last);
+            CGFloat step = row.count >= 2 ? CGRectGetMinX(slot) - CGRectGetMinX(NXLaidOutFrame(row[row.count - 2]))
+                                          : slot.size.width + 20;
+            if (_menuButton.superview != container) {
+                [_menuButton removeFromSuperview];
+                [container addSubview:_menuButton];
+            }
+            if (!CGRectEqualToRect(_menuButton.frame, slot)) {
+                _menuButton.frame = slot;
+            }
+            CGAffineTransform moved = CGAffineTransformMakeTranslation(-step, 0);
+            for (UIView* v in row) {
+                if (!CGAffineTransformEqualToTransform(v.transform, moved)) {
+                    v.transform = moved;
+                }
+                [_shifted addObject:v];
+            }
+            summary = [NSString stringWithFormat:@"placed after %lu buttons, which moved %.0f pt left", (unsigned long)row.count, step];
+        }
+        _menuButtonMirror = last;
+        _menuButtonMirrorStop = container;
+        summary = [NSString stringWithFormat:@"top bar: anchor \"%@\" (%@), row %@ in %@: %@", anchor.accessibilityLabel,
+                                             NSStringFromClass(anchor.class),
+                                             [[row valueForKey:@"class"] componentsJoinedByString:@","],
+                                             NSStringFromClass(container.class), summary];
+    } else {
+        // No cast / picture in picture / lock button: sit at the top right, level
+        // with Netflix's close (X) button and fading with it.
+        UIView* close = nil;
+        NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:window];
+        while (stack.count && !close) {
+            UIView* v = stack.lastObject;
+            [stack removeLastObject];
+            if ([v.accessibilityLabel isEqualToString:@"Back to Browse"]) {
+                close = v;
+            }
+            [stack addObjectsFromArray:v.subviews];
+        }
+        if (!close) {
+            return;
+        }
+        if (!_menuButton) {
+            _menuButton = [self makeMenuButtonLike:close];
+        }
+        if (_menuButton.superview != window) {
+            [_menuButton removeFromSuperview];
+            [window addSubview:_menuButton];
+        }
+        CGRect c = [close convertRect:close.bounds toView:window];
+        CGFloat size = MAX(c.size.width, 44);
+        CGFloat inset = CGRectGetMinX(c) - window.safeAreaInsets.left;
+        _menuButton.frame = CGRectMake(window.bounds.size.width - window.safeAreaInsets.right - inset - size,
+                                       CGRectGetMidY(c) - size / 2, size, size);
+        _menuButtonMirror = close;
+        _menuButtonMirrorStop = window;
+        summary = @"top bar: Netflix's cast / lock buttons not found; button placed opposite the close button";
+    }
+    if (![summary isEqualToString:_topBarLog]) {
+        _topBarLog = summary;
+        NXLog(@"%@", summary);
+    }
+}
+
+// Our button fades in and out with Netflix's controls.
+- (void)mirrorMenuButton {
+    UIView* mirror = _menuButtonMirror;
+    if (!_menuButton.superview || !mirror) {
+        return;
+    }
+    CGFloat opacity = NXOpacity(mirror, _menuButtonMirrorStop);
+    if (fabs(_menuButton.alpha - opacity) > 0.01) {
+        _menuButton.alpha = opacity;
+    }
+}
+
+- (void)removeMenuButton {
+    for (UIView* v in _shifted) {
+        v.transform = CGAffineTransformIdentity;
+    }
+    [_shifted removeAllObjects];
+    [_menuButton removeFromSuperview];
+    _menuButton = nil;
+    _topAnchor = nil;
+    _topBarLog = nil;
+}
+
+- (void)menuButtonTapped {
+    if (_menu.superview && _menu.alpha > 0.5) {
+        [self closeMenu];
+        return;
+    }
+    UIWindow* window = _menuButton.window ?: _host.window;
+    if (!window) {
+        return;
+    }
+    [NXHaptics tick];
+    if (!_menu) {
+        _menu = [NXMenu new];
+        _menu.actions = self;
+    }
+    [self refreshPanel];
+
+    [_menuShield removeFromSuperview];
+    _menuShield = [[UIView alloc] initWithFrame:window.bounds];
+    _menuShield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [_menuShield addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeMenu)]];
+    [window addSubview:_menuShield];
+
+    // Top right, over our button, like a player's settings menu.
+    UIEdgeInsets safe = window.safeAreaInsets;
+    CGFloat right = window.bounds.size.width - MAX(safe.right, 16);
+    if (_menuButton.window == window) {
+        right = MIN(right, CGRectGetMaxX([_menuButton convertRect:_menuButton.bounds toView:window]) + 12);
+    }
+    CGFloat top = MAX(safe.top, 12);
+    CGFloat maxHeight = window.bounds.size.height - top - MAX(safe.bottom, 12);
+    CGFloat width = MIN(420, window.bounds.size.width - 32);
+    CGSize size = [_menu sizeForWidth:width maxHeight:maxHeight];
+    [_menu.layer removeAllAnimations];
+    _menu.transform = CGAffineTransformIdentity;
+    _menu.layer.anchorPoint = CGPointMake(1, 0);
+    _menu.frame = CGRectMake(right - size.width, top, size.width, size.height);
+    [window addSubview:_menu];
+    _menu.alpha = 0;
+    _menu.transform = CGAffineTransformMakeScale(0.9, 0.9);
+    [UIView animateWithDuration:0.35
+                          delay:0
+         usingSpringWithDamping:0.85
+          initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+                         self->_menu.alpha = 1;
+                         self->_menu.transform = CGAffineTransformIdentity;
+                     }
+                     completion:nil];
+}
+
+- (void)closeMenu {
+    [_menuShield removeFromSuperview];
+    _menuShield = nil;
+    NXMenu* menu = _menu;
+    if (!menu.superview) {
+        return;
+    }
+    [UIView animateWithDuration:0.2
+        animations:^{
+            menu.alpha = 0;
+            menu.transform = CGAffineTransformMakeScale(0.94, 0.94);
+        }
+        completion:^(BOOL finished) {
+            if (menu.alpha < 0.01) {  // not reopened meanwhile
+                [menu removeFromSuperview];
+                menu.transform = CGAffineTransformIdentity;
+            }
+        }];
+}
+
 #pragma mark - Fansub section actions
 
 - (void)panelSelectOff {
@@ -1374,6 +1667,9 @@ static UIView* NXControllerViewHolding(UIView* view) {
 }
 - (void)panelShareLog {
     [self shareLog];
+}
+- (void)panelClose {
+    [self closeMenu];
 }
 
 - (void)nudgeDelay:(double)step {

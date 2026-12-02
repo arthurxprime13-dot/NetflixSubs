@@ -8,28 +8,32 @@ karaoke and fonts look like they do in mpv/Outplayer.
 
 ## Use it
 
-Open Netflix's own **Audio & Subtitles** screen. Netflix's real **Subtitles** list has a
-**Fansub: …** row with Netflix's own checkmark. A separate **Fansub Settings** panel sits
-in the Audio column for files, folders and timing:
+While an episode plays, Netflix's top bar has a **Fansub** button (two switches) after
+its cast, picture-in-picture and lock buttons, which move one slot left to make room.
+It fades in and out with Netflix's controls and opens a Liquid Glass menu:
 
 ```
-Fansub Settings
-✓ Off
-  Dragon Maid S01E01        <- your file: tap to switch it on
-  Import Subtitles
-  Folder: Dragon Maid S1 subs   Stop
-  Delay  −0.5  +1.0 s  +0.5      (while the fansub track is on; tap the value to reset)
+Subtitles ───────────────────────────
+[cc]  Fansub Track                (switch)
+      Dragon Maid S01E01
+[↓]   Import Subtitles                  ›
+[📁]  Episode Folder                 Stop
+      Dragon Maid S1 subs
+Timing ──────────────────────────────
+[⏱]  Delay                (−) +1.0 s (+)
+Help ────────────────────────────────
+[📄]  Share Debug Log                   ›
 ```
 
-- Picking the real **Fansub: …** row hides Netflix's subtitles and selects Netflix's **Off**
-  track underneath, while Netflix draws the checkmark on the fansub row. Picking any real
-  Netflix row, including **Off**, switches the fansub track off; the file stays loaded, so
-  one tap brings it back. If no file is loaded, picking the row opens the subtitle importer.
+- **Fansub Track** switches your file on (Netflix's subtitles are hidden) or off; the
+  file stays loaded. Picking a Netflix language in Audio & Subtitles also switches it off.
+  With no file loaded, tapping the row opens the importer.
 - **Import Subtitles**: an `.ass` / `.srt` / `.vtt` (fansub files with embedded fonts work
-  as they are; loose font files can be picked in the same go). An import is picked.
-- **Folder**: pick a folder of episode files once. When Netflix shows `S1:E2`, the file
-  named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
-- Triple-tap the **Fansub Settings** heading to share the debug log.
+  as they are; loose font files can be picked in the same go). An import is switched on.
+- **Episode Folder**: pick a folder of episode files once. When Netflix shows `S1:E2`, the
+  file named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
+- **Delay**: ±0.5 s per tap (while the track is on); tap the value to reset.
+- Tap outside the menu to close it. Swipes on the player are off while it is open.
 
 Gestures on the player (with haptics):
 
@@ -81,8 +85,12 @@ full-screen player is used, so the Home screen's trailers are left alone.
   (from Meson's WrapDB) as static arm64 iOS libraries, using Core Text for system fonts.
 
 - Netflix's own subtitle layers (class names containing `Subtitle`, `Caption` or
-  `Legible`) are made transparent while a file is on. The Fansub section is added to
-  the view holding the "Audio" and "Subtitles" headings of Netflix's Audio & Subtitles
-  screen; the episode comes from its `S1:E2` title.
+  `Legible`) are made transparent while a file is on. The episode comes from the
+  player's `S1:E2` title.
+- The Fansub button is placed by finding Netflix's top-bar buttons through their
+  accessibility labels (`Cast…`, `…Lock…`, `Picture in Picture`) and their siblings in
+  the same row. In a stack view it is appended; otherwise Netflix's buttons get a
+  translation one slot to the left and ours takes the last slot. Without those buttons
+  it sits opposite Netflix's close (X) button. The log records which way was used.
 
-Debug log: triple-tap the Fansub Settings heading.
+Debug log: **Share Debug Log** in the Fansub menu.

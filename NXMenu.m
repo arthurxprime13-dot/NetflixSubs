@@ -1,0 +1,320 @@
+#import "NXMenu.h"
+#import <objc/message.h>
+
+// Liquid Glass (iOS 26's UIGlassEffect) when the system has it, looked up at run
+// time because the build SDK predates it; a dark material blur otherwise.
+static UIVisualEffect* NXGlassEffect(void) {
+    Class glass = NSClassFromString(@"UIGlassEffect");
+    SEL make = NSSelectorFromString(@"effectWithStyle:");
+    if (glass && [glass respondsToSelector:make]) {
+        UIVisualEffect* effect = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glass, make, 0);  // .regular
+        SEL tint = NSSelectorFromString(@"setTintColor:");
+        if ([effect respondsToSelector:tint]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(effect, tint, [UIColor colorWithWhite:0.1 alpha:0.35]);
+        }
+        if (effect) {
+            return effect;
+        }
+    }
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+}
+
+static UIImage* NXSymbol(NSString* name, CGFloat size, UIImageSymbolWeight weight) {
+    return [UIImage systemImageNamed:name
+                   withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:size weight:weight]];
+}
+
+static UIColor* NXSecondary(void) {
+    return [UIColor colorWithWhite:1 alpha:0.55];
+}
+
+// One menu row: icon, title over an optional detail line, and a trailing control.
+// Tapping anywhere outside the trailing control runs the row's action.
+@interface NXMenuRow : UIControl
+@property (nonatomic, readonly) UILabel* title;
+@property (nonatomic, readonly) UILabel* detail;
+@property (nonatomic, readonly) UIImageView* icon;
+- (instancetype)initWithSymbol:(NSString*)symbol title:(NSString*)title accessory:(UIView*)accessory;
+@end
+
+@implementation NXMenuRow
+- (instancetype)initWithSymbol:(NSString*)symbol title:(NSString*)title accessory:(UIView*)accessory {
+    self = [super initWithFrame:CGRectZero];
+    if (!self) {
+        return nil;
+    }
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    _icon = [[UIImageView alloc] initWithImage:NXSymbol(symbol, 22, UIImageSymbolWeightRegular)];
+    _icon.tintColor = UIColor.whiteColor;
+    _icon.contentMode = UIViewContentModeCenter;
+    _icon.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _title = [UILabel new];
+    _title.text = title;
+    _title.textColor = UIColor.whiteColor;
+    _title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    _detail = [UILabel new];
+    _detail.textColor = NXSecondary();
+    _detail.font = [UIFont systemFontOfSize:13];
+    _detail.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    _detail.hidden = YES;
+    UIStackView* text = [[UIStackView alloc] initWithArrangedSubviews:@[ _title, _detail ]];
+    text.axis = UILayoutConstraintAxisVertical;
+    text.spacing = 2;
+    text.userInteractionEnabled = NO;
+
+    NSMutableArray* parts = [NSMutableArray arrayWithObjects:_icon, text, nil];
+    if (accessory) {
+        [accessory setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [accessory setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [parts addObject:accessory];
+    }
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:parts];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 14;
+    [self addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
+        [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8],
+        [self.heightAnchor constraintGreaterThanOrEqualToConstant:56],
+        [_icon.widthAnchor constraintEqualToConstant:30],
+    ]];
+    return self;
+}
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    self.alpha = highlighted ? 0.55 : 1;
+}
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    self.alpha = enabled ? 1 : 0.4;
+}
+@end
+
+@implementation NXMenu {
+    UIVisualEffectView* _glass;
+    UIScrollView* _scroll;
+    UIStackView* _stack;
+    NXMenuRow* _track;
+    UISwitch* _trackSwitch;
+    NXMenuRow* _folder;
+    UIButton* _stopFolder;
+    UIImageView* _folderChevron;
+    NXMenuRow* _delayRow;
+    UILabel* _delayValue;
+}
+
+static const CGFloat kPadding = 24;
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) {
+        return nil;
+    }
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.layer.shadowOpacity = 0.25;
+    self.layer.shadowRadius = 24;
+    self.layer.shadowOffset = CGSizeMake(0, 8);
+
+    _glass = [[UIVisualEffectView alloc] initWithEffect:NXGlassEffect()];
+    _glass.frame = self.bounds;
+    _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _glass.layer.cornerRadius = 34;
+    _glass.layer.cornerCurve = kCACornerCurveContinuous;
+    _glass.clipsToBounds = YES;
+    [self addSubview:_glass];
+
+    _scroll = [[UIScrollView alloc] initWithFrame:self.bounds];
+    _scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _scroll.showsVerticalScrollIndicator = NO;
+    _scroll.alwaysBounceVertical = NO;
+    [_glass.contentView addSubview:_scroll];
+
+    _stack = [UIStackView new];
+    _stack.translatesAutoresizingMaskIntoConstraints = NO;
+    _stack.axis = UILayoutConstraintAxisVertical;
+    _stack.spacing = 0;
+    [_scroll addSubview:_stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [_stack.leadingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.leadingAnchor constant:kPadding],
+        [_stack.trailingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.trailingAnchor constant:-kPadding],
+        [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:20],
+        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-16],
+        [_stack.widthAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.widthAnchor constant:-2 * kPadding],
+    ]];
+
+    // Subtitles
+    [self addSection:@"Subtitles"];
+    _trackSwitch = [UISwitch new];
+    _trackSwitch.onTintColor = UIColor.systemBlueColor;
+    [_trackSwitch addTarget:self action:@selector(trackSwitched) forControlEvents:UIControlEventValueChanged];
+    _track = [[NXMenuRow alloc] initWithSymbol:@"captions.bubble" title:@"Fansub Track" accessory:_trackSwitch];
+    [_track addTarget:self action:@selector(trackRowTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:_track];
+
+    NXMenuRow* import = [[NXMenuRow alloc] initWithSymbol:@"square.and.arrow.down"
+                                                    title:@"Import Subtitles"
+                                                accessory:[self chevron]];
+    import.detail.text = @".ass, .srt or .vtt, with fonts";
+    import.detail.hidden = NO;
+    [import addTarget:self action:@selector(import) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:import];
+
+    _stopFolder = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_stopFolder setTitle:@"Stop" forState:UIControlStateNormal];
+    [_stopFolder setTitleColor:NXSecondary() forState:UIControlStateNormal];
+    _stopFolder.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    [_stopFolder addTarget:self action:@selector(forgetFolder) forControlEvents:UIControlEventTouchUpInside];
+    _folderChevron = [self chevron];
+    UIStackView* folderAccessory = [[UIStackView alloc] initWithArrangedSubviews:@[ _stopFolder, _folderChevron ]];
+    folderAccessory.alignment = UIStackViewAlignmentCenter;
+    _folder = [[NXMenuRow alloc] initWithSymbol:@"folder" title:@"Episode Folder" accessory:folderAccessory];
+    _folder.detail.hidden = NO;
+    [_folder addTarget:self action:@selector(folder) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:_folder];
+
+    // Timing
+    [self addSection:@"Timing"];
+    _delayValue = [UILabel new];
+    _delayValue.textColor = UIColor.whiteColor;
+    _delayValue.font = [UIFont monospacedDigitSystemFontOfSize:17 weight:UIFontWeightMedium];
+    _delayValue.textAlignment = NSTextAlignmentCenter;
+    _delayValue.userInteractionEnabled = YES;
+    [_delayValue addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(resetDelay)]];
+    [_delayValue.widthAnchor constraintGreaterThanOrEqualToConstant:70].active = YES;
+    UIStackView* stepper = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self roundButton:@"minus" action:@selector(earlier)], _delayValue, [self roundButton:@"plus" action:@selector(later)]
+    ]];
+    stepper.alignment = UIStackViewAlignmentCenter;
+    stepper.spacing = 6;
+    _delayRow = [[NXMenuRow alloc] initWithSymbol:@"timer" title:@"Delay" accessory:stepper];
+    _delayRow.detail.text = @"+ shows lines later · tap to reset";
+    _delayRow.detail.hidden = NO;
+    [_stack addArrangedSubview:_delayRow];
+
+    // Help
+    [self addSection:@"Help"];
+    NXMenuRow* log = [[NXMenuRow alloc] initWithSymbol:@"doc.text" title:@"Share Debug Log" accessory:[self chevron]];
+    [log addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:log];
+
+    [self refresh];
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _glass.frame = self.bounds;
+    _scroll.frame = _glass.contentView.bounds;
+}
+
+// A section heading followed by a thin rule to the right edge.
+- (void)addSection:(NSString*)name {
+    UILabel* label = [UILabel new];
+    label.text = name;
+    label.textColor = UIColor.whiteColor;
+    label.font = [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
+    [label setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIView* rule = [UIView new];
+    rule.backgroundColor = [UIColor colorWithWhite:1 alpha:0.18];
+    [rule.heightAnchor constraintEqualToConstant:1].active = YES;
+    UIStackView* header = [[UIStackView alloc] initWithArrangedSubviews:@[ label, rule ]];
+    header.alignment = UIStackViewAlignmentCenter;
+    header.spacing = 14;
+    if (_stack.arrangedSubviews.count) {
+        [_stack setCustomSpacing:18 afterView:_stack.arrangedSubviews.lastObject];
+    }
+    [_stack addArrangedSubview:header];
+    [_stack setCustomSpacing:6 afterView:header];
+}
+
+- (UIImageView*)chevron {
+    UIImageView* v = [[UIImageView alloc] initWithImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold)];
+    v.tintColor = NXSecondary();
+    v.contentMode = UIViewContentModeCenter;
+    return v;
+}
+
+- (UIButton*)roundButton:(NSString*)symbol action:(SEL)action {
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setImage:NXSymbol(symbol, 17, UIImageSymbolWeightMedium) forState:UIControlStateNormal];
+    b.tintColor = UIColor.whiteColor;
+    b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
+    b.layer.cornerRadius = 22;
+    [NSLayoutConstraint activateConstraints:@[
+        [b.widthAnchor constraintEqualToConstant:44],
+        [b.heightAnchor constraintEqualToConstant:44],
+    ]];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (CGSize)sizeForWidth:(CGFloat)width maxHeight:(CGFloat)maxHeight {
+    CGSize fit = [_stack systemLayoutSizeFittingSize:CGSizeMake(width - 2 * kPadding, UILayoutFittingCompressedSize.height)
+                       withHorizontalFittingPriority:UILayoutPriorityRequired
+                             verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    CGFloat height = fit.height + 20 + 16;
+    _scroll.alwaysBounceVertical = height > maxHeight;
+    return CGSizeMake(width, MIN(height, maxHeight));
+}
+
+- (void)refresh {
+    BOOL has = self.trackName != nil;
+    _trackSwitch.on = has && self.trackOn;
+    _trackSwitch.enabled = has;
+    _track.detail.text = has ? self.trackName.stringByDeletingPathExtension : @"No file loaded";
+    _track.detail.hidden = NO;
+    _folder.detail.text = self.folderName ?: @"Loads each episode's file by itself";
+    _stopFolder.hidden = self.folderName == nil;
+    _folderChevron.hidden = self.folderName != nil;
+    _delayValue.text = [NSString stringWithFormat:@"%+.1f s", self.delay];
+    _delayRow.enabled = has && self.trackOn;
+}
+
+#pragma mark - Actions
+
+- (void)trackSwitched {
+    if (_trackSwitch.on) {
+        [self.actions panelSelectTrack];
+    } else {
+        [self.actions panelSelectOff];
+    }
+}
+- (void)trackRowTapped {
+    if (!self.trackName) {
+        [self import];
+        return;
+    }
+    [_trackSwitch setOn:!_trackSwitch.on animated:YES];
+    [self trackSwitched];
+}
+- (void)import {
+    [self.actions panelClose];
+    [self.actions panelImport];
+}
+- (void)folder {
+    [self.actions panelClose];
+    [self.actions panelChooseFolder];
+}
+- (void)forgetFolder {
+    [self.actions panelForgetFolder];
+}
+- (void)earlier {
+    [self.actions panelNudgeDelay:-0.5];
+}
+- (void)later {
+    [self.actions panelNudgeDelay:0.5];
+}
+- (void)resetDelay {
+    [self.actions panelNudgeDelay:NAN];
+}
+- (void)shareLog {
+    [self.actions panelClose];
+    [self.actions panelShareLog];
+}
+
+@end
