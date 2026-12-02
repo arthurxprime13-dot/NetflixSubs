@@ -191,6 +191,10 @@ typedef NS_ENUM(NSInteger, NXPick) {
     __weak UIView* _menuButtonMirrorStop; // ...counting its opacity up to this view
     NSHashTable<UIView*>* _shifted;       // Netflix's buttons moved left to make room
     NSString* _topBarLog;
+    // Netflix's subtitles in the player itself (AVFoundation's legible group), per item.
+    __weak AVPlayerItem* _legibleItem;
+    AVMediaSelectionOption* _legibleBefore;  // Netflix's choice before the fansub took over
+    BOOL _legibleCleared;
     __weak UIView* _hiddenControls;       // Netflix's controls layer, hidden while the menu is open
     __weak UIView* _hiddenBrightness;     // Netflix's brightness slider, hidden while we swipe it
     NSUInteger _brightnessSwipes;
@@ -437,6 +441,9 @@ typedef NS_ENUM(NSInteger, NXPick) {
     _hiddenBrightness.hidden = NO;
     _hiddenBrightness = nil;
     [self showNetflixControls];
+    _legibleItem = nil;
+    _legibleBefore = nil;
+    _legibleCleared = NO;
     [_displayLink invalidate];
     _displayLink = nil;
     [_subtitleView removeFromSuperview];
@@ -710,7 +717,54 @@ static UIView* NXControllerViewHolding(UIView* view) {
         _subtitleView.layer.contents = nil;
     }
     [self setNetflixSubtitlesHidden:[self trackOn]];
+    [self applyNetflixSubtitleSelection];
     [self refreshPanel];
+}
+
+// While the fansub track is on, Netflix's own subtitles are switched off in the
+// player (no option in the item's legible group), so Netflix neither loads nor draws
+// them; Netflix's earlier choice comes back when the fansub goes off, unless the
+// user picked another language meanwhile. Hiding Netflix's subtitle layers stays
+// as a backup. Checked every few frames: a new episode is a new item, and Netflix
+// may pick a subtitle again by itself.
+- (void)applyNetflixSubtitleSelection {
+    AVPlayerItem* item = self.player.currentItem;
+    if (!item) {
+        return;
+    }
+    if (item != _legibleItem) {
+        _legibleItem = item;
+        _legibleBefore = nil;
+        _legibleCleared = NO;
+    }
+    AVAsset* asset = item.asset;
+    if ([asset statusOfValueForKey:@"availableMediaCharacteristicsWithMediaSelectionOptions" error:nil] !=
+        AVKeyValueStatusLoaded) {
+        return;  // the next check retries
+    }
+    AVMediaSelectionGroup* group = [asset mediaSelectionGroupForMediaCharacteristic:AVMediaCharacteristicLegible];
+    if (!group) {
+        return;  // no subtitles in this episode
+    }
+    AVMediaSelectionOption* current = [item.currentMediaSelection selectedMediaOptionInMediaSelectionGroup:group];
+    if ([self trackOn]) {
+        if (!current) {
+            return;
+        }
+        if (!_legibleCleared) {
+            _legibleBefore = current;
+            NXLog(@"Netflix subtitles off in the player (was %@)", current.displayName);
+        }
+        [item selectMediaOption:nil inMediaSelectionGroup:group];
+        _legibleCleared = YES;
+    } else if (_legibleCleared) {
+        if (!current && _legibleBefore && [group.options containsObject:_legibleBefore]) {
+            [item selectMediaOption:_legibleBefore inMediaSelectionGroup:group];
+            NXLog(@"Netflix subtitles restored (%@)", _legibleBefore.displayName);
+        }
+        _legibleCleared = NO;
+        _legibleBefore = nil;
+    }
 }
 
 // A tap on a row of Netflix's own subtitle list: a language switches the fansub
@@ -828,6 +882,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     [self mirrorMenuButton];
     if (_frame % 6 == 0) {
         [self setNetflixSubtitlesHidden:[self trackOn]];
+        [self applyNetflixSubtitleSelection];
     }
     [self drawSubtitles:playerLayer host:host];
     [CATransaction commit];
