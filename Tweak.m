@@ -103,6 +103,19 @@ typedef NS_ENUM(NSInteger, NXPick) {
 }
 @end
 
+#pragma mark - Screen text
+
+// A piece of text on screen: a UILabel / UIButton (UIKit), or an accessibility
+// element (SwiftUI and other drawn text, as VoiceOver sees it).
+@interface NXItem : NSObject
+@property (nonatomic, copy) NSString* text;
+@property (nonatomic) CGRect frame;  // in window coordinates
+@property (nonatomic, weak) UIView* view;  // the label, or the view holding the element
+@property (nonatomic, strong) id element;  // the accessibility element, or nil
+@end
+@implementation NXItem
+@end
+
 #pragma mark - Controller
 
 @interface NXController : NSObject <UIGestureRecognizerDelegate, UIDocumentPickerDelegate, NXPanelActions>
@@ -124,7 +137,8 @@ typedef NS_ENUM(NSInteger, NXPick) {
     // Netflix's own screens / subtitles, found by looking, never hooked.
     NXPanel* _panel;  // our track list, placed in Netflix's Audio & Subtitles screen
     __weak UIView* _panelRoot;            // Netflix's Audio & Subtitles view holding it
-    __weak UIView* _subtitlesHeading;     // Netflix's "Subtitles" heading there
+    CGRect _subtitlesHeading;             // Netflix's "Subtitles" heading, in _panelRoot
+    NSString* _lastScreenLog;             // what was last logged about Netflix's screens
     UITapGestureRecognizer* _netflixPick;  // watches taps on Netflix's subtitle list
     NSHashTable<CALayer*>* _netflixSubtitleLayers;
     CFTimeInterval _attachedAt;
@@ -373,6 +387,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
 
 #pragma mark - Netflix's views (looked at, not changed)
 
+
 static NSString* NXTextOf(UIView* v) {
     if ([v isKindOfClass:UILabel.class]) {
         UILabel* label = (UILabel*)v;
@@ -396,49 +411,98 @@ static BOOL NXVisible(UIView* v) {
     return YES;
 }
 
-// One walk over the app's views: Netflix's Audio & Subtitles screen (its "Audio"
-// and "Subtitles" headings) gets our section; the "S1:E2" title names the episode.
+static BOOL NXDrawsOwnText(UIView* v) {
+    NSString* name = NSStringFromClass(v.class);
+    return [name rangeOfString:@"Hosting"].location != NSNotFound || [name rangeOfString:@"SwiftUI"].location != NSNotFound;
+}
+
+// Accessibility elements (recursively) of a view that draws its own text.
+static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSMutableArray<NXItem*>* items, int depth) {
+    if (depth > 4 || items.count > 600) {
+        return;
+    }
+    NSArray* elements = [container respondsToSelector:@selector(accessibilityElements)] ? [container accessibilityElements] : nil;
+    for (id e in elements) {
+        if ([e isKindOfClass:UIView.class]) {
+            continue;  // views are walked on their own
+        }
+        NSString* label = [e respondsToSelector:@selector(accessibilityLabel)] ? [e accessibilityLabel] : nil;
+        if (label.length) {
+            CGRect screen = [e accessibilityFrame];
+            NXItem* item = [NXItem new];
+            item.text = label;
+            item.frame = [window convertRect:screen fromCoordinateSpace:window.screen.coordinateSpace];
+            item.view = owner;
+            item.element = e;
+            [items addObject:item];
+        }
+        NXCollectElements(e, owner, window, items, depth + 1);
+    }
+}
+
+// Every visible piece of text in the app's foreground windows.
+- (NSArray<NXItem*>*)screenItems {
+    NSMutableArray<NXItem*>* items = [NSMutableArray array];
+    for (UIWindow* window in [self windows]) {
+        if (window.hidden) {
+            continue;
+        }
+        NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:window];
+        NSUInteger visited = 0;
+        while (stack.count && visited < 6000) {
+            UIView* v = stack.lastObject;
+            [stack removeLastObject];
+            visited++;
+            if (v == _hud || v == _subtitleView || v == _volumeView || v == _panel || v.hidden || v.alpha < 0.05) {
+                continue;
+            }
+            if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIButton.class]) {
+                NSString* text = NXTextOf(v);
+                if (text.length) {
+                    NXItem* item = [NXItem new];
+                    item.text = text;
+                    item.frame = [v convertRect:v.bounds toView:window];
+                    item.view = v;
+                    [items addObject:item];
+                }
+            } else if (NXDrawsOwnText(v) && v.bounds.size.width > 100) {
+                NXCollectElements(v, v, window, items, 0);
+            }
+            [stack addObjectsFromArray:v.subviews];
+        }
+    }
+    return items;
+}
+
+// One look at the screen: Netflix's Audio & Subtitles screen (its "Audio" and
+// "Subtitles" headings) gets our list; the "S1:E2" title names the episode.
 - (void)lookAtNetflixViews {
     static NSRegularExpression* episodePattern;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         episodePattern = [NSRegularExpression regularExpressionWithPattern:@"\\bS(\\d+)\\s*:\\s*E(\\d+)\\b" options:0 error:nil];
     });
-    UIView* audio = nil;
-    UIView* subtitles = nil;
+    NSArray<NXItem*>* items = [self screenItems];
+    NXItem* audio = nil;
+    NXItem* subtitles = nil;
     NSString* episode = nil;
-    NSMutableArray<UIView*>* stack = [NSMutableArray array];
-    for (UIWindow* w in [self windows]) {
-        if (!w.hidden) {
-            [stack addObject:w];
+    for (NXItem* item in items) {
+        NSString* text = [item.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!audio && [text caseInsensitiveCompare:@"Audio"] == NSOrderedSame) {
+            audio = item;
+        } else if (!subtitles && [text caseInsensitiveCompare:@"Subtitles"] == NSOrderedSame) {
+            subtitles = item;
         }
-    }
-    NSUInteger visited = 0;
-    while (stack.count && visited < 6000) {
-        UIView* v = stack.lastObject;
-        [stack removeLastObject];
-        visited++;
-        if (v == _hud || v == _subtitleView || v == _volumeView || v == _panel) {
-            continue;
-        }
-        if ([v isKindOfClass:UILabel.class]) {
-            NSString* text = NXTextOf(v);
-            if (!audio && [text isEqualToString:@"Audio"] && NXVisible(v)) {
-                audio = v;
-            } else if (!subtitles && [text isEqualToString:@"Subtitles"] && NXVisible(v)) {
-                subtitles = v;
-            }
-            if (!episode && text.length) {
-                NSTextCheckingResult* m = [episodePattern firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
-                if (m) {
-                    episode = [NSString stringWithFormat:@"S%02ldE%02ld",
-                                                         (long)[text substringWithRange:[m rangeAtIndex:1]].integerValue,
-                                                         (long)[text substringWithRange:[m rangeAtIndex:2]].integerValue];
-                }
+        if (!episode) {
+            NSTextCheckingResult* m = [episodePattern firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
+            if (m) {
+                episode = [NSString stringWithFormat:@"S%02ldE%02ld",
+                                                     (long)[text substringWithRange:[m rangeAtIndex:1]].integerValue,
+                                                     (long)[text substringWithRange:[m rangeAtIndex:2]].integerValue];
             }
         }
-        [stack addObjectsFromArray:v.subviews];
     }
+    [self logScreenItems:items audio:audio subtitles:subtitles];
     if (audio && subtitles) {
         [self placePanelWithAudio:audio subtitles:subtitles];
     }
@@ -449,13 +513,51 @@ static BOOL NXVisible(UIView* v) {
     }
 }
 
-// Puts our section in the Audio column, under Netflix's audio list.
-- (void)placePanelWithAudio:(UIView*)audio subtitles:(UIView*)subtitles {
-    UIView* root = audio.superview;
-    while (root && ![subtitles isDescendantOfView:root]) {
-        root = root.superview;
+// For the debug log: whenever a screen mentioning Audio or Subtitles shows up,
+// what text it has and how it is drawn.
+- (void)logScreenItems:(NSArray<NXItem*>*)items audio:(NXItem*)audio subtitles:(NXItem*)subtitles {
+    BOOL interesting = NO;
+    for (NXItem* item in items) {
+        if ([item.text rangeOfString:@"Subtitle" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [item.text isEqualToString:@"Audio"]) {
+            interesting = YES;
+            break;
+        }
     }
-    if (!root) {
+    if (!interesting) {
+        return;
+    }
+    NSMutableArray* parts = [NSMutableArray array];
+    for (NXItem* item in items) {
+        if (parts.count >= 40) {
+            break;
+        }
+        [parts addObject:[NSString stringWithFormat:@"%@[%@%@]", [item.text substringToIndex:MIN(item.text.length, 24)],
+                                                    NSStringFromClass(item.view.class), item.element ? @" ax" : @""]];
+    }
+    NSString* summary = [NSString stringWithFormat:@"audio=%@ subtitles=%@ :: %@", audio ? @"yes" : @"no",
+                                                   subtitles ? @"yes" : @"no", [parts componentsJoinedByString:@" | "]];
+    if (![summary isEqualToString:_lastScreenLog]) {
+        _lastScreenLog = summary;
+        NXLog(@"screen: %@", summary);
+    }
+}
+
+// The view a view controller shows, holding `view` (our list goes there, so it sits
+// on Netflix's screen whatever draws that screen's contents).
+static UIView* NXControllerViewHolding(UIView* view) {
+    for (UIView* v = view; v; v = v.superview) {
+        if ([v.nextResponder isKindOfClass:UIViewController.class] && !NXDrawsOwnText(v)) {
+            return v;
+        }
+    }
+    return view.window;
+}
+
+// Puts our list in the Audio column, under Netflix's audio list.
+- (void)placePanelWithAudio:(NXItem*)audio subtitles:(NXItem*)subtitles {
+    UIView* root = NXControllerViewHolding(audio.view);
+    if (!root || !root.window) {
         return;
     }
     if (!_panel) {
@@ -464,10 +566,13 @@ static BOOL NXVisible(UIView* v) {
     }
     if (_panel.superview != root) {
         [root addSubview:_panel];
-        NXLog(@"Fansub list added to Netflix's Audio & Subtitles screen (%@)", NSStringFromClass(root.class));
+        NXLog(@"Fansub list added to Netflix's Audio & Subtitles screen (%@ in %@)", NSStringFromClass(root.class),
+              NSStringFromClass(root.nextResponder.class));
     }
     _panelRoot = root;
-    _subtitlesHeading = subtitles;
+    CGRect a = [root convertRect:audio.frame fromView:root.window];
+    CGRect s = [root convertRect:subtitles.frame fromView:root.window];
+    _subtitlesHeading = s;
     if (_netflixPick.view != root) {
         [_netflixPick.view removeGestureRecognizer:_netflixPick];
         _netflixPick = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(netflixListTapped:)];
@@ -477,8 +582,6 @@ static BOOL NXVisible(UIView* v) {
         [root addGestureRecognizer:_netflixPick];
     }
     [self refreshPanel];
-    CGRect a = [audio convertRect:audio.bounds toView:root];
-    CGRect s = [subtitles convertRect:subtitles.bounds toView:root];
     CGFloat width = MAX(260, CGRectGetMinX(s) - CGRectGetMinX(a) - 40);
     CGSize size = [_panel systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height)
                         withHorizontalFittingPriority:UILayoutPriorityRequired
@@ -522,16 +625,15 @@ static BOOL NXVisible(UIView* v) {
 // track off (like picking another track); Netflix's "Off" leaves it on.
 - (void)netflixListTapped:(UITapGestureRecognizer*)tap {
     UIView* root = _panelRoot;
-    UIView* heading = _subtitlesHeading;
-    if (!root || !heading || ![self trackOn]) {
+    if (!root || ![self trackOn]) {
         return;
     }
     CGPoint p = [tap locationInView:root];
-    CGRect h = [heading convertRect:heading.bounds toView:root];
+    CGRect h = _subtitlesHeading;
     if (p.x < CGRectGetMinX(h) - 30 || p.y < CGRectGetMaxY(h)) {
         return;  // not in the Subtitles column
     }
-    NSString* text = [self rowTextAt:p in:root];
+    NSString* text = [self subtitleRowAt:p in:root].text;
     if (!text.length || [text isEqualToString:@"Off"]) {
         return;
     }
@@ -540,56 +642,50 @@ static BOOL NXVisible(UIView* v) {
     [NXHaptics tick];
 }
 
-// The text of the list row under a point: the label in the tapped cell.
-- (NSString*)rowTextAt:(CGPoint)p in:(UIView*)root {
-    UIView* hit = [root hitTest:p withEvent:nil];
-    UIView* row = hit;
-    for (UIView* v = hit; v && v != root; v = v.superview) {
-        if ([v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class]) {
-            row = v;
-            break;
-        }
-    }
-    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:row ?: root];
-    while (stack.count) {
-        UIView* v = stack.firstObject;
-        [stack removeObjectAtIndex:0];
-        if ([v isKindOfClass:UILabel.class] && ((UILabel*)v).text.length) {
-            return ((UILabel*)v).text;
-        }
-        [stack addObjectsFromArray:v.subviews];
-    }
-    return nil;
-}
-
-// Best effort: tick Netflix's own "Off" row, so its list agrees with ours. Uses
-// the list's public UIKit selection calls; if that is not possible, Netflix's
-// subtitles are only hidden.
-- (void)selectNetflixOff {
-    UIView* root = _panelRoot;
-    UIView* heading = _subtitlesHeading;
-    if (!root.window || !heading) {
-        return;
-    }
-    CGRect h = [heading convertRect:heading.bounds toView:root];
-    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:root];
-    while (stack.count) {
-        UIView* v = stack.lastObject;
-        [stack removeLastObject];
-        if (v == _panel) {
+// The Subtitles-column row (text item) at a point, in root coordinates.
+- (NXItem*)subtitleRowAt:(CGPoint)p in:(UIView*)root {
+    NXItem* best = nil;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    for (NXItem* item in [self screenItems]) {
+        CGRect f = [root convertRect:item.frame fromView:root.window];
+        if (CGRectGetMinX(f) < CGRectGetMinX(_subtitlesHeading) - 30 || CGRectGetMinY(f) < CGRectGetMaxY(_subtitlesHeading) - 4) {
             continue;
         }
-        if ([v isKindOfClass:UILabel.class] && [((UILabel*)v).text isEqualToString:@"Off"]) {
-            CGRect f = [v convertRect:v.bounds toView:root];
-            if (CGRectGetMinX(f) >= CGRectGetMinX(h) - 30) {
-                [self selectRowContaining:v];
-                return;
-            }
+        CGFloat distance = fabs(CGRectGetMidY(f) - p.y);
+        if (distance < 30 && distance < bestDistance) {
+            best = item;
+            bestDistance = distance;
         }
-        [stack addObjectsFromArray:v.subviews];
     }
+    return best;
 }
 
+// Best effort: tick Netflix's own "Off" row, so its list agrees with ours. A UIKit
+// list is selected through its public selection calls; a SwiftUI one through
+// accessibility (as VoiceOver would). Otherwise Netflix's subtitles are only hidden.
+- (void)selectNetflixOff {
+    UIView* root = _panelRoot;
+    if (!root.window) {
+        return;
+    }
+    for (NXItem* item in [self screenItems]) {
+        CGRect f = [root convertRect:item.frame fromView:root.window];
+        if (![item.text isEqualToString:@"Off"] || CGRectGetMinX(f) < CGRectGetMinX(_subtitlesHeading) - 30 ||
+            CGRectGetMinY(f) < CGRectGetMaxY(_subtitlesHeading) - 4) {
+            continue;
+        }
+        if (item.element) {
+            BOOL done = [item.element respondsToSelector:@selector(accessibilityActivate)] && [item.element accessibilityActivate];
+            NXLog(@"Netflix Off via accessibility: %@", done ? @"done" : @"not accepted");
+            return;
+        }
+        if (item.view) {
+            [self selectRowContaining:item.view];
+        }
+        return;
+    }
+    NXLog(@"Netflix's Off row not found");
+}
 - (void)selectRowContaining:(UIView*)label {
     for (UIView* v = label; v; v = v.superview) {
         if ([v isKindOfClass:UICollectionViewCell.class]) {
@@ -624,6 +720,10 @@ static BOOL NXVisible(UIView* v) {
             }
             return;
         }
+    }
+    if ([label accessibilityActivate]) {
+        NXLog(@"Netflix Off via accessibility");
+        return;
     }
     NXLog(@"Netflix's Off row is not a list cell; Netflix's subtitles are only hidden");
 }
