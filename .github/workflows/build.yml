@@ -1,18 +1,12 @@
 name: Build NXSubs
 
-# Built on Linux with Theos's Linux iOS toolchain: Linux runners start at once
-# and count 1x against the private-repo Actions minutes (macOS counts 10x).
-
 on:
   push:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-
-    env:
-      THEOS: ${{ github.workspace }}/theos
+    runs-on: macos-latest
 
     steps:
       - name: Checkout
@@ -21,13 +15,21 @@ jobs:
           path: main
 
       - name: Install Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential fakeroot rsync curl perl zip git xz-utils meson ninja-build
-          # Library names change between Ubuntu releases (libxml2 -> libxml2-16, ...).
-          for pkg in libxml2 libxml2-16 libtinfo6 libncurses6; do
-            sudo apt-get install -y "$pkg" || true
-          done
+        run: brew install make ldid meson ninja
+
+      - name: Add GNU Make to PATH
+        run: echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: libass Caching
+        id: libass
+        uses: actions/cache@v4
+        with:
+          path: main/libass-ios
+          key: libass-ios-${{ hashFiles('main/ci/**') }}
+
+      - name: Build libass for iOS
+        if: steps.libass.outputs.cache-hit != 'true'
+        run: bash main/ci/build-libass.sh "$GITHUB_WORKSPACE/main/libass-ios"
 
       - name: Download Theos
         uses: actions/checkout@v4
@@ -37,31 +39,12 @@ jobs:
           path: theos
           submodules: recursive
 
-      - name: Toolchain Caching
-        id: toolchain
-        uses: actions/cache@v4
-        with:
-          path: theos/toolchain/linux
-          key: ios-toolchain-linux-x86_64-v1
-
-      - name: Download Toolchain
-        if: steps.toolchain.outputs.cache-hit != 'true'
-        run: |
-          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJf - -C "$THEOS/toolchain/"
-          if [ ! -x "$THEOS/toolchain/linux/iphone/bin/ldid" ]; then
-            curl -fsSL -o "$THEOS/toolchain/linux/iphone/bin/ldid" https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64
-            chmod +x "$THEOS/toolchain/linux/iphone/bin/ldid"
-          fi
-
-      - name: Show Toolchain
-        run: ls "$THEOS/toolchain/linux/iphone/bin"
-
       - name: iOS SDK Caching
         id: SDK
         uses: actions/cache@v4
         with:
           path: theos/sdks/
-          key: iOS-16.5-SDK-linux
+          key: iOS-16.5-SDK
 
       - name: Download iOS SDK
         if: steps.SDK.outputs.cache-hit != 'true'
@@ -71,28 +54,18 @@ jobs:
           git sparse-checkout set --no-cone iPhoneOS16.5.sdk
           git checkout
           mv ./*.sdk "${THEOS}/sdks"
-
-      - name: libass Caching
-        id: libass
-        uses: actions/cache@v4
-        with:
-          path: main/libass-ios
-          key: libass-ios-linux-${{ hashFiles('main/ci/**') }}
-
-      - name: Build libass for iOS
-        if: steps.libass.outputs.cache-hit != 'true'
-        run: |
-          bash main/ci/linux-cross.sh "$THEOS/toolchain/linux/iphone/bin" "$THEOS/sdks/iPhoneOS16.5.sdk" "$RUNNER_TEMP/ios-arm64-linux.txt"
-          CROSS_FILE="$RUNNER_TEMP/ios-arm64-linux.txt" bash main/ci/build-libass.sh "$GITHUB_WORKSPACE/main/libass-ios"
+        env:
+          THEOS: ${{ github.workspace }}/theos
 
       - name: Build
         run: |
-          export PATH="$THEOS/toolchain/linux/iphone/bin:$PATH"
           cd main
           make FINALPACKAGE=1
           mkdir -p out
           cp .theos/obj/NXSubs.dylib out/
           ls -la out
+        env:
+          THEOS: ${{ github.workspace }}/theos
 
       - name: Upload
         uses: actions/upload-artifact@v4
