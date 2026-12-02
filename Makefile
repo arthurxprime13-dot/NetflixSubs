@@ -3,9 +3,9 @@ TARGET := iphone:clang:16.5:15.0
 
 include $(THEOS)/makefiles/common.mk
 
-# A plain dylib to inject into a sideloaded Netflix IPA. It hooks no Netflix
-# method and links neither Substrate nor anything outside the IPA: libass and its
-# dependencies are built by ci/build-libass.sh and linked in statically.
+# A plain dylib to inject into a sideloaded Netflix IPA. It uses the Objective-C
+# runtime directly and links neither Substrate nor anything outside the IPA:
+# libass and its dependencies are built by ci/build-libass.sh and linked statically.
 LIBRARY_NAME = NXSubs
 
 LIBASS_PREFIX ?= $(CURDIR)/libass-ios

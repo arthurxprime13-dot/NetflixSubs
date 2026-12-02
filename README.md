@@ -8,11 +8,12 @@ karaoke and fonts look like they do in mpv/Outplayer.
 
 ## Use it
 
-Open Netflix's own **Audio & Subtitles** screen: a **Fansub Subtitles** track list sits in
-the Audio column, under the audio list, and works like a subtitle track:
+Open Netflix's own **Audio & Subtitles** screen. Netflix's real **Subtitles** list has a
+**Fansub: …** row with Netflix's own checkmark. A separate **Fansub Settings** panel sits
+in the Audio column for files, folders and timing:
 
 ```
-Fansub Subtitles
+Fansub Settings
 ✓ Off
   Dragon Maid S01E01        <- your file: tap to switch it on
   Import Subtitles
@@ -20,14 +21,15 @@ Fansub Subtitles
   Delay  −0.5  +1.0 s  +0.5      (while the fansub track is on; tap the value to reset)
 ```
 
-- Picking the fansub track hides Netflix's subtitles and ticks Netflix's own **Off**.
-  Picking a Netflix language (English, Korean…) switches the fansub track off; the
-  file stays loaded, so one tap brings it back. Netflix's **Off** leaves it on.
+- Picking the real **Fansub: …** row hides Netflix's subtitles and selects Netflix's **Off**
+  track underneath, while Netflix draws the checkmark on the fansub row. Picking any real
+  Netflix row, including **Off**, switches the fansub track off; the file stays loaded, so
+  one tap brings it back. If no file is loaded, picking the row opens the subtitle importer.
 - **Import Subtitles**: an `.ass` / `.srt` / `.vtt` (fansub files with embedded fonts work
   as they are; loose font files can be picked in the same go). An import is picked.
 - **Folder**: pick a folder of episode files once. When Netflix shows `S1:E2`, the file
   named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
-- Triple-tap the **Fansub Subtitles** heading to share the debug log.
+- Triple-tap the **Fansub Settings** heading to share the debug log.
 
 Gestures on the player (with haptics):
 
@@ -58,12 +60,17 @@ full-screen player is used, so the Home screen's trailers are left alone.
 
 ## How it works
 
-- `Tweak.m` hooks no Netflix method. Twice a second it looks through the app's windows
-  for a visible `AVPlayerLayer` (Netflix plays through AVFoundation). While one is on
-  screen it adds a subtitle view over the video rectangle (`videoRect`), an HUD and
-  gesture recognizers on the window that run alongside Netflix's (`cancelsTouchesInView
-  = NO`, never on Netflix's controls). Seeking and speed go through the `AVPlayer`; volume
-  through an off-screen `MPVolumeView`.
+- `Tweak.m` hooks the player/UI subtitle-option boundary in Netflix 26.7.0. It appends a
+  fansub option to `availableSubtitleOptions` and the newer `NFUIPlayerInternal` selection
+  callback. Selecting it selects Netflix's real Off option underneath; selected-option
+  getters report the fansub option so Netflix's own list shows the checkmark. The custom
+  option keeps Off's media identifiers as a fallback and is never inserted into Netflix's
+  manifest or stream resolver. This integration is version-specific and logs missing methods.
+- Twice a second the tweak looks through the app's windows for a visible `AVPlayerLayer`
+  (Netflix plays through AVFoundation). While one is on screen it adds a subtitle view over
+  the video rectangle (`videoRect`), an HUD and gesture recognizers on the window that run
+  alongside Netflix's (`cancelsTouchesInView = NO`, never on Netflix's controls). Seeking
+  and speed go through the `AVPlayer`; volume through an off-screen `MPVolumeView`.
 - `NXSubtitles.m` loads the file into libass (SRT/VTT are converted to a simple ASS
   script first) and, on every screen refresh, renders the frame for the player's
   current time minus the delay, blending libass's bitmaps into one image.
@@ -75,4 +82,4 @@ full-screen player is used, so the Home screen's trailers are left alone.
   the view holding the "Audio" and "Subtitles" headings of Netflix's Audio & Subtitles
   screen; the episode comes from its `S1:E2` title.
 
-Debug log: triple-tap the Fansub Subtitles heading.
+Debug log: triple-tap the Fansub Settings heading.

@@ -1,12 +1,12 @@
 //  NXSubs: your own subtitles and Outplayer-style gestures in Netflix.
 //
-//  Netflix plays video through AVFoundation (AVPlayer + AVPlayerLayer). This
-//  tweak does not hook any Netflix method: twice a second it looks through the
-//  app's windows for a visible AVPlayerLayer, and while one is on screen it
+//  Netflix plays video through AVFoundation (AVPlayer + AVPlayerLayer). Twice a
+//  second this tweak looks through the app's windows for a visible AVPlayerLayer,
+//  and while one is on screen it
 //    - draws the loaded subtitle file over the picture with libass, timed from
 //      the AVPlayer's current time (plus an adjustable delay), and hides Netflix's
 //      own subtitle layer meanwhile; picking a Netflix language switches it off;
-//    - adds a "Fansub Subtitles" track list to Netflix's Audio & Subtitles screen;
+//    - adds a real fansub row to Netflix's Subtitles options, plus a settings panel;
 //    - with a subtitle folder chosen, loads the file for the episode Netflix shows
 //      ("S1:E2" -> a file named ...S01E02...);
 //    - adds gesture recognizers to the window, next to Netflix's own:
@@ -24,6 +24,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 #import "NXSubtitles.h"
 #import "NXHUD.h"
 #import "NXLog.h"
@@ -40,6 +42,9 @@ static NSString* const kCurrentKey = @"NXSubsCurrentName";    // manually loaded
 static NSString* const kFolderKey = @"NXSubsFolderBookmark";  // folder for per-episode auto-loading
 static NSString* const kOffKey = @"NXSubsTrackOff";  // the fansub track is switched off (file kept)
 static NSString* const kHintKey = @"NXSubsHintShown3";
+
+static void NXInstallRealTrackHooks(void);
+static void NXSynchronizeRealTrack(BOOL fansubOn);
 
 typedef NS_ENUM(NSInteger, NXPan) {
     NXPanNone,
@@ -644,6 +649,17 @@ static UIView* NXControllerViewHolding(UIView* view) {
 
 #pragma mark - Switching between the fansub track and Netflix's
 
+- (BOOL)hasFansub {
+    return _subtitles.loaded;
+}
+
+- (NSString*)fansubTrackTitle {
+    if (!_subtitles.loaded) {
+        return @"Fansub Subtitles";
+    }
+    return [NSString stringWithFormat:@"Fansub: %@", _subtitleName.stringByDeletingPathExtension];
+}
+
 - (BOOL)trackOn {
     return _subtitles.loaded && ![NSUserDefaults.standardUserDefaults boolForKey:kOffKey];
 }
@@ -928,7 +944,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
             self->_subtitleView.layer.contents = nil;
             [self setNetflixSubtitlesHidden:[self trackOn]];
             if ([self trackOn]) {
-                [self selectNetflixOff];
+                NXSynchronizeRealTrack(YES);
             }
             [self refreshPanel];
             if (announce) {
@@ -1331,6 +1347,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
 
 - (void)panelSelectOff {
     [self setTrackOn:NO];
+    NXSynchronizeRealTrack(NO);
     [NXHaptics tick];
 }
 - (void)panelSelectTrack {
@@ -1338,7 +1355,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
         return;
     }
     [self setTrackOn:YES];
-    [self selectNetflixOff];
+    NXSynchronizeRealTrack(YES);
     [NXHaptics tick];
 }
 - (void)panelImport {
@@ -1477,10 +1494,308 @@ static UIView* NXControllerViewHolding(UIView* view) {
 
 @end
 
+#pragma mark - A row in Netflix's real Subtitles list
+
+// Netflix 26.7.0 exposes these option objects and methods in its shipped
+// Objective-C metadata. Only the arrays crossing the player/UI boundary are
+// changed. Netflix's manifest and stream resolver never see the fansub row.
+typedef struct {
+    __unsafe_unretained Class cls;
+    SEL selector;
+    IMP original;
+} NXMethodHook;
+
+static NXMethodHook NXMethodHooks[24];
+static NSUInteger NXMethodHookCount;
+static __weak id NXPlayerInternal;
+static NSArray* NXLastSubtitleOptions;
+static id NXFansubOption;
+static id NXFansubOptionV3;
+static char NXOffOptionAssociation;
+
+static id NXOptionValue(id option, NSString* key) {
+    @try {
+        return [option valueForKey:key];
+    } @catch (__unused NSException* exception) {
+        return nil;
+    }
+}
+
+static void NXSetOptionValue(id option, NSString* key, id value) {
+    @try {
+        [option setValue:value forKey:key];
+    } @catch (__unused NSException* exception) {
+        // A future option implementation may not expose every V3 property.
+    }
+}
+
+static BOOL NXIsFansubOption(id option) {
+    NSString* identifier = NXOptionValue(option, @"optionId");
+    return [identifier isKindOfClass:NSString.class] && [identifier hasPrefix:@"NXSubs.Fansub"];
+}
+
+static BOOL NXIsOffOption(id option) {
+    if (!option) {
+        return NO;
+    }
+    if ([option respondsToSelector:@selector(isNoneTrack)]) {
+        BOOL (*isNone)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
+        if (isNone(option, @selector(isNoneTrack))) {
+            return YES;
+        }
+    }
+    NSString* title = NXOptionValue(option, @"localizedDescription") ?: NXOptionValue(option, @"trackDescriptionLabel");
+    return [title isEqualToString:@"Off"];
+}
+
+static id NXOffOptionIn(NSArray* options) {
+    for (id option in options) {
+        if (NXIsOffOption(option)) {
+            return option;
+        }
+    }
+    return nil;
+}
+
+static void NXCopyOptionProperties(id source, id destination, BOOL v3) {
+    if (!source || !destination) {
+        return;
+    }
+    NSMutableArray<NSString*>* keys = [NSMutableArray arrayWithObjects:
+        @"optionIdWebVTT", @"bcp47", @"localizedDescription", @"trackDescriptionLabel",
+        @"closedCaptioned", @"forcedNarrative", @"imageBased", @"noneTrack", @"hydrated",
+        @"recommended", @"mediaTrackId", @"rank", nil];
+    if (v3) {
+        [keys addObjectsFromArray:@[ @"trackMapIndex", @"type", @"selectionGroupId", @"allowedTracks", @"selectableTracks" ]];
+    }
+    for (NSString* key in keys) {
+        NXSetOptionValue(destination, key, NXOptionValue(source, key));
+    }
+}
+
+// Return the original array plus one genuine Netflix option object. The custom
+// object keeps Off's media identifiers as a safe fallback, but has a distinct
+// optionId so Netflix's list and checkmark can distinguish it.
+static NSArray* NXOptionsWithFansub(NSArray* options) {
+    if (![options isKindOfClass:NSArray.class]) {
+        return options;
+    }
+    id off = NXOffOptionIn(options);
+    Class v3Class = NSClassFromString(@"NbpSubtitleOptionV3");
+    BOOL v3 = NO;
+    id existing = nil;
+    for (id option in options) {
+        if (NXIsFansubOption(option)) {
+            existing = option;
+        } else if (v3Class && [option isKindOfClass:v3Class]) {
+            v3 = YES;
+        }
+    }
+
+    id custom = existing;
+    if (!custom) {
+        if (v3) {
+            if (!NXFansubOptionV3) {
+                NXFansubOptionV3 = [[v3Class alloc] init];
+            }
+            custom = NXFansubOptionV3;
+        } else {
+            if (!NXFansubOption) {
+                NXFansubOption = [[NSClassFromString(@"NbpSubtitleOption") alloc] init];
+            }
+            custom = NXFansubOption;
+        }
+    }
+    if (!custom) {
+        return options;
+    }
+
+    NXCopyOptionProperties(off, custom, v3 || custom == NXFansubOptionV3);
+    if (off) {
+        objc_setAssociatedObject(custom, &NXOffOptionAssociation, off, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NXSetOptionValue(custom, @"optionId", v3 ? @"NXSubs.Fansub.V3" : @"NXSubs.Fansub");
+    NSString* title = [NXController.shared fansubTrackTitle];
+    NXSetOptionValue(custom, @"localizedDescription", title);
+    NXSetOptionValue(custom, @"trackDescriptionLabel", title);
+    NXSetOptionValue(custom, @"noneTrack", @NO);
+    NXSetOptionValue(custom, @"recommended", @NO);
+    NXSetOptionValue(custom, @"closedCaptioned", @NO);
+    NXSetOptionValue(custom, @"forcedNarrative", @NO);
+    NXSetOptionValue(custom, @"imageBased", @NO);
+    return existing ? options : [options arrayByAddingObject:custom];
+}
+
+static id NXFansubOptionIn(NSArray* options) {
+    for (id option in options) {
+        if (NXIsFansubOption(option)) {
+            return option;
+        }
+    }
+    return nil;
+}
+
+static id NXFansubOptionLike(NSArray* options) {
+    return NXFansubOptionIn(NXOptionsWithFansub(options ?: @[]));
+}
+
+static IMP NXOriginalImplementation(id self, SEL selector) {
+    for (NSInteger i = (NSInteger)NXMethodHookCount - 1; i >= 0; i--) {
+        NXMethodHook* hook = &NXMethodHooks[i];
+        if (hook->selector == selector && [self isKindOfClass:hook->cls]) {
+            return hook->original;
+        }
+    }
+    return NULL;
+}
+
+static void NXHookMethod(Class cls, SEL selector, IMP replacement) {
+    if (!cls || NXMethodHookCount >= sizeof(NXMethodHooks) / sizeof(NXMethodHooks[0])) {
+        return;
+    }
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method) {
+        NXLog(@"real Subtitles row: %@ %@ is unavailable", NSStringFromClass(cls), NSStringFromSelector(selector));
+        return;
+    }
+    IMP original = method_getImplementation(method);
+    if (original == replacement) {
+        return;
+    }
+    method_setImplementation(method, replacement);
+    NXMethodHooks[NXMethodHookCount++] = (NXMethodHook){ cls, selector, original };
+}
+
+static NSArray* NXAvailableOptions(id self, SEL selector) {
+    id (*original)(id, SEL) = (id (*)(id, SEL))NXOriginalImplementation(self, selector);
+    if (!original) {
+        return nil;
+    }
+    NSArray* options = NXOptionsWithFansub(original(self, selector));
+    if (options.count) {
+        NXLastSubtitleOptions = options;
+    }
+    return options;
+}
+
+static id NXSelectedOption(id self, SEL selector) {
+    id (*original)(id, SEL) = (id (*)(id, SEL))NXOriginalImplementation(self, selector);
+    if (!original) {
+        return nil;
+    }
+    id selected = original(self, selector);
+    Class internalClass = NSClassFromString(@"NFUIPlayerInternal");
+    if (internalClass && [self isKindOfClass:internalClass]) {
+        NXPlayerInternal = self;
+    }
+    if (![NXController.shared trackOn]) {
+        return selected;
+    }
+    NSArray* basis = NXLastSubtitleOptions;
+    if (!basis.count && selected) {
+        basis = @[ selected ];
+    }
+    return NXFansubOptionLike(basis) ?: selected;
+}
+
+static void NXSelectOption(id self, SEL selector, id option) {
+    void (*original)(id, SEL, id) = (void (*)(id, SEL, id))NXOriginalImplementation(self, selector);
+    if (!original) {
+        return;
+    }
+    Class internalClass = NSClassFromString(@"NFUIPlayerInternal");
+    if (internalClass && [self isKindOfClass:internalClass]) {
+        NXPlayerInternal = self;
+    }
+
+    if (NXIsFansubOption(option)) {
+        if (![NXController.shared hasFansub]) {
+            [NXController.shared panelImport];
+            return;
+        }
+        [NXController.shared setTrackOn:YES];
+        id off = objc_getAssociatedObject(option, &NXOffOptionAssociation) ?: NXOffOptionIn(NXLastSubtitleOptions);
+        if (off) {
+            NXLog(@"real Subtitles row selected; Netflix's Off remains selected underneath");
+            original(self, selector, off);
+        } else {
+            NXLog(@"real Subtitles row selected; no Off option was exposed, native subtitle layers stay hidden");
+        }
+        return;
+    }
+
+    // A real Netflix row, including Off, switches the fansub track off.
+    [NXController.shared setTrackOn:NO];
+    original(self, selector, option);
+}
+
+static void NXPlayerSelectionChanged(id self, SEL selector, id player, id selected, NSArray* options) {
+    void (*original)(id, SEL, id, id, NSArray*) =
+        (void (*)(id, SEL, id, id, NSArray*))NXOriginalImplementation(self, selector);
+    if (!original) {
+        return;
+    }
+    NXPlayerInternal = self;
+    NSArray* withFansub = NXOptionsWithFansub(options);
+    if (withFansub.count) {
+        NXLastSubtitleOptions = withFansub;
+    }
+    id shownSelection = selected;
+    if ([NXController.shared trackOn]) {
+        shownSelection = NXFansubOptionLike(withFansub) ?: selected;
+    } else if (NXIsFansubOption(selected)) {
+        shownSelection = objc_getAssociatedObject(selected, &NXOffOptionAssociation) ?: NXOffOptionIn(withFansub) ?: selected;
+    }
+    original(self, selector, player, shownSelection, withFansub);
+}
+
+static void NXInstallRealTrackHooks(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class internal = NSClassFromString(@"NFUIPlayerInternal");
+        NXHookMethod(internal, @selector(setSubtitleOption:), (IMP)NXSelectOption);
+        NXHookMethod(internal, @selector(currentSubtitleOption), (IMP)NXSelectedOption);
+        NXHookMethod(internal, @selector(playerController:subtitleOptionChanged:forAvailableSubtitleOptions:),
+                     (IMP)NXPlayerSelectionChanged);
+
+        for (NSString* name in @[ @"SP2", @"PlaygraphPathPlayer", @"OfflinePlayback" ]) {
+            Class cls = NSClassFromString(name);
+            NXHookMethod(cls, @selector(availableSubtitleOptions), (IMP)NXAvailableOptions);
+            NXHookMethod(cls, @selector(selectedSubtitleOption), (IMP)NXSelectedOption);
+            NXHookMethod(cls, @selector(selectSubtitleOption:), (IMP)NXSelectOption);
+        }
+        NXLog(@"real Subtitles row: installed %lu method hooks", (unsigned long)NXMethodHookCount);
+    });
+}
+
+// Keep the real row in sync when the settings panel or an import changes the
+// track. Going through setSubtitleOption: also lets Netflix publish its normal
+// selection callback and redraw its own list.
+static void NXSynchronizeRealTrack(BOOL fansubOn) {
+    if (!NXPlayerInternal) {
+        if (fansubOn) {
+            [NXController.shared selectNetflixOff];
+        }
+        return;
+    }
+    id custom = NXFansubOptionLike(NXLastSubtitleOptions);
+    id option = fansubOn ? custom : objc_getAssociatedObject(custom, &NXOffOptionAssociation) ?: NXOffOptionIn(NXLastSubtitleOptions);
+    if (!fansubOn && !option && [NXPlayerInternal respondsToSelector:@selector(subtitleOptionForOff)]) {
+        id (*message)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+        option = message(NXPlayerInternal, @selector(subtitleOptionForOff));
+    }
+    if (option) {
+        [NXPlayerInternal setSubtitleOption:option];
+    } else if (fansubOn) {
+        [NXController.shared selectNetflixOff];
+    }
+}
+
 __attribute__((constructor)) static void NXInit(void) {
     @autoreleasepool {
         NXLog(@"loaded into %@ %@", NSBundle.mainBundle.bundleIdentifier,
               [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
+        NXInstallRealTrackHooks();
         dispatch_async(dispatch_get_main_queue(), ^{
             [NXController.shared start];
         });

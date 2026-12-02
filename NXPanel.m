@@ -80,7 +80,7 @@ static UIButton* NXSmallButton(NSString* title, id target, SEL action) {
         return nil;
     }
     UILabel* header = [UILabel new];
-    header.text = @"Fansub Subtitles";
+    header.text = @"Fansub Settings";
     header.textColor = UIColor.whiteColor;
     header.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
     UITapGestureRecognizer* log = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(shareLog)];
