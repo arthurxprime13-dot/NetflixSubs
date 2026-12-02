@@ -139,6 +139,8 @@ typedef NS_ENUM(NSInteger, NXPick) {
     __weak UIView* _panelRoot;            // Netflix's Audio & Subtitles view holding it
     CGRect _subtitlesHeading;             // Netflix's "Subtitles" heading, in _panelRoot
     NSString* _lastScreenLog;             // what was last logged about Netflix's screens
+    int _panelMisses;                     // scans in a row without the Audio & Subtitles screen
+    CGRect _closeButton;                  // Netflix's "Close audio and subtitles" button, in _panelRoot
     UITapGestureRecognizer* _netflixPick;  // watches taps on Netflix's subtitle list
     NSHashTable<CALayer*>* _netflixSubtitleLayers;
     CFTimeInterval _attachedAt;
@@ -418,7 +420,7 @@ static BOOL NXDrawsOwnText(UIView* v) {
 
 // Accessibility elements (recursively) of a view that draws its own text.
 static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSMutableArray<NXItem*>* items, int depth) {
-    if (depth > 4 || items.count > 600) {
+    if (depth > 8 || items.count > 1500) {
         return;
     }
     NSArray* elements = [container respondsToSelector:@selector(accessibilityElements)] ? [container accessibilityElements] : nil;
@@ -504,7 +506,20 @@ static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSM
     }
     [self logScreenItems:items audio:audio subtitles:subtitles];
     if (audio && subtitles) {
-        [self placePanelWithAudio:audio subtitles:subtitles];
+        _panelMisses = 0;
+        NXItem* close = nil;
+        for (NXItem* item in items) {
+            if ([item.text hasPrefix:@"Close audio"]) {
+                close = item;
+                break;
+            }
+        }
+        [self placePanelWithAudio:audio subtitles:subtitles close:close];
+    } else if (_panel.superview && ++_panelMisses >= 3) {
+        // Netflix's whole player is one SwiftUI view, so our list would otherwise
+        // stay on the player after the Audio & Subtitles screen closes. (Three misses:
+        // SwiftUI sometimes reports its text a moment late.)
+        [self removePanel];
     }
     if (episode && ![episode isEqualToString:_episode]) {
         NXLog(@"Netflix shows %@", episode);
@@ -535,6 +550,18 @@ static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSM
         [parts addObject:[NSString stringWithFormat:@"%@[%@%@]", [item.text substringToIndex:MIN(item.text.length, 24)],
                                                     NSStringFromClass(item.view.class), item.element ? @" ax" : @""]];
     }
+    if (subtitles) {
+        NSMutableArray* column = [NSMutableArray array];
+        for (NXItem* item in items) {
+            if (CGRectGetMinX(item.frame) >= CGRectGetMinX(subtitles.frame) - 30 &&
+                CGRectGetMinY(item.frame) > CGRectGetMaxY(subtitles.frame) - 4) {
+                [column addObject:[NSString stringWithFormat:@"%@[%@%@]", item.text, NSStringFromClass([item.element class] ?: item.view.class),
+                                                             item.element ? @" ax" : @""]];
+            }
+        }
+        [parts insertObject:[NSString stringWithFormat:@"SUBTITLE COLUMN: %@", column.count ? [column componentsJoinedByString:@", "] : @"(nothing exposed)"]
+                    atIndex:0];
+    }
     NSString* summary = [NSString stringWithFormat:@"audio=%@ subtitles=%@ :: %@", audio ? @"yes" : @"no",
                                                    subtitles ? @"yes" : @"no", [parts componentsJoinedByString:@" | "]];
     if (![summary isEqualToString:_lastScreenLog]) {
@@ -554,8 +581,16 @@ static UIView* NXControllerViewHolding(UIView* view) {
     return view.window;
 }
 
+- (void)removePanel {
+    [_panel removeFromSuperview];
+    [_netflixPick.view removeGestureRecognizer:_netflixPick];
+    _netflixPick = nil;
+    _panelRoot = nil;
+    _panelMisses = 0;
+}
+
 // Puts our list in the Audio column, under Netflix's audio list.
-- (void)placePanelWithAudio:(NXItem*)audio subtitles:(NXItem*)subtitles {
+- (void)placePanelWithAudio:(NXItem*)audio subtitles:(NXItem*)subtitles close:(NXItem*)close {
     UIView* root = NXControllerViewHolding(audio.view);
     if (!root || !root.window) {
         return;
@@ -573,6 +608,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     CGRect a = [root convertRect:audio.frame fromView:root.window];
     CGRect s = [root convertRect:subtitles.frame fromView:root.window];
     _subtitlesHeading = s;
+    _closeButton = close ? CGRectInset([root convertRect:close.frame fromView:root.window], -12, -12) : CGRectZero;
     if (_netflixPick.view != root) {
         [_netflixPick.view removeGestureRecognizer:_netflixPick];
         _netflixPick = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(netflixListTapped:)];
@@ -625,10 +661,17 @@ static UIView* NXControllerViewHolding(UIView* view) {
 // track off (like picking another track); Netflix's "Off" leaves it on.
 - (void)netflixListTapped:(UITapGestureRecognizer*)tap {
     UIView* root = _panelRoot;
-    if (!root || ![self trackOn]) {
+    if (!root) {
         return;
     }
     CGPoint p = [tap locationInView:root];
+    if (CGRectContainsPoint(_closeButton, p)) {
+        [self removePanel];  // Netflix's X: the screen is closing
+        return;
+    }
+    if (![self trackOn]) {
+        return;
+    }
     CGRect h = _subtitlesHeading;
     if (p.x < CGRectGetMinX(h) - 30 || p.y < CGRectGetMaxY(h)) {
         return;  // not in the Subtitles column
