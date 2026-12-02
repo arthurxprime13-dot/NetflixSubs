@@ -1512,6 +1512,7 @@ static NSArray* NXLastSubtitleOptions;
 static id NXFansubOption;
 static id NXFansubOptionV3;
 static char NXOffOptionAssociation;
+static NSUInteger NXSelectingFansubOff;
 
 static id NXOptionValue(id option, NSString* key) {
     @try {
@@ -1717,15 +1718,24 @@ static void NXSelectOption(id self, SEL selector, id option) {
         id off = objc_getAssociatedObject(option, &NXOffOptionAssociation) ?: NXOffOptionIn(NXLastSubtitleOptions);
         if (off) {
             NXLog(@"real Subtitles row selected; Netflix's Off remains selected underneath");
-            original(self, selector, off);
+            NXSelectingFansubOff++;
+            @try {
+                original(self, selector, off);
+            } @finally {
+                NXSelectingFansubOff--;
+            }
         } else {
             NXLog(@"real Subtitles row selected; no Off option was exposed, native subtitle layers stay hidden");
         }
         return;
     }
 
-    // A real Netflix row, including Off, switches the fansub track off.
-    [NXController.shared setTrackOn:NO];
+    // A real Netflix row, including Off, switches the fansub track off. The
+    // guard excludes the Off call made by the fansub branch above as it travels
+    // through the lower player hooks.
+    if (!NXSelectingFansubOff) {
+        [NXController.shared setTrackOn:NO];
+    }
     original(self, selector, option);
 }
 
@@ -1785,7 +1795,8 @@ static void NXSynchronizeRealTrack(BOOL fansubOn) {
         option = message(NXPlayerInternal, @selector(subtitleOptionForOff));
     }
     if (option) {
-        [NXPlayerInternal setSubtitleOption:option];
+        void (*setOption)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
+        setOption(NXPlayerInternal, @selector(setSubtitleOption:), option);
     } else if (fansubOn) {
         [NXController.shared selectNetflixOff];
     }
