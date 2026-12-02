@@ -33,7 +33,8 @@ Help ─────────────────────────
 - **Episode Folder**: pick a folder of episode files once. When Netflix shows `S1:E2`, the
   file named `…S01E02…` loads by itself (also `E02`, ` - 02` in season 1).
 - **Delay**: ±0.5 s per tap (while the track is on); tap the value to reset.
-- Tap outside the menu to close it. Swipes on the player are off while it is open.
+- While the menu is open Netflix's controls are hidden (the picture and subtitles stay).
+  Tap outside the menu to close it. Swipes on the player are off while it is open.
 
 Gestures on the player (with haptics). The edge strips are the outer 17 % of the
 screen width on each side; the swipe HUD uses the same Liquid Glass as the menu.

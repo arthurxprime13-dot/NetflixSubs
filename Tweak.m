@@ -193,6 +193,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     __weak UIView* _menuButtonMirrorStop; // ...counting its opacity up to this view
     NSHashTable<UIView*>* _shifted;       // Netflix's buttons moved left to make room
     NSString* _topBarLog;
+    __weak UIView* _hiddenControls;       // Netflix's controls layer, hidden while the menu is open
     __weak UIView* _hiddenBrightness;     // Netflix's brightness slider, hidden while we swipe it
     NSUInteger _brightnessSwipes;
     __weak UIView* _panelRoot;            // Netflix's Audio & Subtitles view holding it
@@ -437,6 +438,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     [self removeMenuButton];
     _hiddenBrightness.hidden = NO;
     _hiddenBrightness = nil;
+    [self showNetflixControls];
     [_displayLink invalidate];
     _displayLink = nil;
     [_subtitleView removeFromSuperview];
@@ -1686,6 +1688,7 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         _menu.actions = self;
     }
     [self refreshPanel];
+    [self hideNetflixControls];
     if (!_menuWindow || _menuWindow.windowScene != scene) {
         _menuWindow.hidden = YES;
         _menuWindow = [[UIWindow alloc] initWithWindowScene:scene];
@@ -1737,6 +1740,38 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
                      completion:nil];
 }
 
+// Netflix's controls (top bar, play / seek buttons, bottom bar, brightness) step
+// aside while the menu is open: the largest view above the top bar that does not
+// also hold the video, so the picture and subtitles stay.
+- (void)hideNetflixControls {
+    UIView* host = _host;
+    UIView* controls = nil;
+    for (UIView* v = _menuButton.superview ?: _topAnchor; v && v != host.window; v = v.superview) {
+        if (!host || [host isDescendantOfView:v]) {
+            break;
+        }
+        controls = v;
+    }
+    if (!controls || controls.hidden) {
+        return;
+    }
+    controls.hidden = YES;
+    _hiddenControls = controls;
+    static NSString* logged;
+    NSString* line = [NSString stringWithFormat:@"menu open: Netflix's controls hidden (%@, %.0fx%.0f)",
+                                                NSStringFromClass(controls.class), controls.bounds.size.width,
+                                                controls.bounds.size.height];
+    if (![line isEqualToString:logged]) {
+        logged = line;
+        NXLog(@"%@", line);
+    }
+}
+
+- (void)showNetflixControls {
+    _hiddenControls.hidden = NO;
+    _hiddenControls = nil;
+}
+
 - (void)closeMenu {
     [self closeMenuAnimated:NO];
 }
@@ -1748,6 +1783,7 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
     if (!menuWindow || menuWindow.hidden) {
         return;
     }
+    [self showNetflixControls];
     if (!animated) {
         [menu.layer removeAllAnimations];
         menu.alpha = 0;
