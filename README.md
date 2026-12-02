@@ -66,15 +66,8 @@ full-screen player is used, so the Home screen's trailers are left alone.
 
 ## How it works
 
-- `Tweak.m` hooks the player/UI subtitle-option boundary in Netflix 26.7.0. It appends a
-  fansub option to `availableSubtitleOptions` in `AudioSubtitleManager` / V3, the player
-  fallbacks, and the newer `NFUIPlayerInternal` selection callback. It also discovers and
-  hooks the concrete `subtitleAudioController` returned by each playback path, including
-  module-specific Swift controller variants, and logs the controller and option-object types.
-  Selecting the row selects Netflix's real Off option underneath; selected-option getters
-  report the fansub option so Netflix's own list shows the checkmark. The custom option keeps
-  Off's media identifiers as a fallback; Netflix's manifest and stored track collections are
-  not modified. This integration is version-specific and logs missing methods and providers.
+- `Tweak.m` hooks no Netflix method: it only looks at Netflix's views and uses public
+  UIKit / AVFoundation calls.
 - Twice a second the tweak looks through the app's windows for a visible `AVPlayerLayer`
   (Netflix plays through AVFoundation). While one is on screen it adds a subtitle view over
   the video rectangle (`videoRect`), an HUD and gesture recognizers on the window that run
