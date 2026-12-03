@@ -215,14 +215,99 @@ static NXPair NXPlaygraphOptions(void* audio, void* subtitle) {
     return (NXPair){ audio, result };
 }
 
-// Slot 2. A subtitle row was tapped. Returns the option Netflix should act on, or
+// Netflix redraws its list only when its own selection changes. Fansub <-> Off leaves
+// Netflix on Off both times (and a language can sit hidden under the fansub), so the
+// checkmark would not move. Then Netflix first gets another of its options and, on the
+// next turn of the main loop, the intended one, through the same closure: two real
+// changes, two redraws, and it ends where the tap meant.
+static const uint8_t* NXImageBase;
+
+// Runs a subtitle row's selection like Netflix's own thunk: entry(x0 option, x1 body,
+// x20 context). x20 is callee-saved, so it is kept.
+__attribute__((naked)) static void NXCallPick(__unused const void* option, __unused const void* body,
+                                              __unused void* context, __unused const void* entry) {
+    __asm__ volatile("stp x29, x30, [sp, #-32]!\n"
+                     "mov x29, sp\n"
+                     "str x20, [sp, #16]\n"
+                     "mov x20, x2\n"
+                     "blr x3\n"
+                     "ldr x20, [sp, #16]\n"
+                     "ldp x29, x30, [sp], #32\n"
+                     "ret\n");
+}
+
+static const uint8_t* NXSelectedIn(void* source) {
+    for (uint64_t i = 0; source && i < NXCount(source); i++) {
+        if (NXElement(source, i)[NX_OPT_IS_SELECTED]) {
+            return NXElement(source, i);
+        }
+    }
+    return NULL;
+}
+
+// The cached source array holding an option with this id (newest first).
+static const uint8_t* NXFindInSources(NXString wanted, void** owner) {
+    for (unsigned k = 0; k < 4; k++) {
+        void* source = NXCache[(NXCacheNext + 3 - k) % 4].source;
+        for (uint64_t i = 0; source && i < NXCount(source); i++) {
+            if (NXSameString(wanted, NXStringAt(NXElement(source, i), NX_OPT_ID))) {
+                *owner = source;
+                return NXElement(source, i);
+            }
+        }
+    }
+    return NULL;
+}
+
+// `target` is an element of `source`. Returns what Netflix should get now.
+static const uint8_t* NXSelectRedrawing(const uint8_t* target, void* source, const void* body, void* context,
+                                        uint64_t which) {
+    const uint8_t* current = NXSelectedIn(source);
+    if (!current || !NXSameString(NXStringAt(current, NX_OPT_ID), NXStringAt(target, NX_OPT_ID)) || !body ||
+        !context || which > 1 || !NXImageBase) {
+        return target;  // Netflix's selection changes anyway (or the detour can't be made)
+    }
+    // The detour: Off, or (when the target is Off) the first other option.
+    const uint8_t* detour = NULL;
+    for (uint64_t i = 0; i < NXCount(source); i++) {
+        const uint8_t* e = NXElement(source, i);
+        if (NXSameString(NXStringAt(e, NX_OPT_ID), NXStringAt(target, NX_OPT_ID))) {
+            continue;
+        }
+        if (!target[NX_OPT_IS_NONE] && e[NX_OPT_IS_NONE]) {
+            detour = e;
+            break;
+        }
+        if (target[NX_OPT_IS_NONE] && !e[NX_OPT_IS_NONE] && !detour) {
+            detour = e;
+        }
+    }
+    if (!detour) {
+        return target;
+    }
+    const void* entry = NXImageBase + (which ? NX_RVA_PICK_PLAYGRAPH_TARGET : NX_RVA_PICK_STORE_TARGET);
+    NXSwiftRetain(source);
+    NXSwiftRetain(context);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NXCallPick(target, body, context, entry);
+        NXSwiftRelease(context);
+        NXSwiftRelease(source);
+    });
+    NXLog(@"native list: Netflix's selection would not change; via %@ first so the list redraws",
+          detour[NX_OPT_IS_NONE] ? @"Off" : @"another option");
+    return detour;
+}
+
+// Slot 2. A subtitle row was tapped (body and context: the row's closure; which: 0 the
+// store screen, 1 the playgraph screen). Returns the option Netflix should act on, or
 // NULL to swallow the tap.
-static const uint8_t* NXPicked(const uint8_t* option) {
+static const uint8_t* NXPicked(const uint8_t* option, const void* body, void* context, uint64_t which) {
     if (!option || !NSThread.isMainThread) {
         return option;
     }
     NXString picked = NXStringAt(option, NX_OPT_ID);
     id<NXNativeRowHost> host = NXHost();
+    BOOL wasOn = [host trackOn];
     if (NXSameString(picked, NXRowID)) {
         if (![host hasFansub]) {
             NXLog(@"native row tapped with no file; opening the importer");
@@ -232,30 +317,29 @@ static const uint8_t* NXPicked(const uint8_t* option) {
             return NULL;
         }
         // Netflix's own "Off", from the untouched array of the newest render.
-        const NXCached* newest = &NXCache[(NXCacheNext + 3) % 4];
+        void* source = NXCache[(NXCacheNext + 3) % 4].source;
         const uint8_t* off = NULL;
-        for (uint64_t i = 0; newest->source && i < NXCount(newest->source); i++) {
-            if (NXElement(newest->source, i)[NX_OPT_IS_NONE]) {
-                off = NXElement(newest->source, i);
+        for (uint64_t i = 0; source && i < NXCount(source); i++) {
+            if (NXElement(source, i)[NX_OPT_IS_NONE]) {
+                off = NXElement(source, i);
                 break;
             }
         }
         [host setTrackOn:YES];
         NXLog(@"native row tapped: fansub on, Netflix %@", off ? @"set to Off" : @"has no Off option");
-        return off;
+        return off && !wasOn ? NXSelectRedrawing(off, source, body, context, which) : off;
     }
-    // One of Netflix's own subtitle rows: the fansub track goes off.
-    for (unsigned c = 0; c < 4; c++) {
-        void* source = NXCache[c].source;
-        for (uint64_t i = 0; source && i < NXCount(source); i++) {
-            if (NXSameString(picked, NXStringAt(NXElement(source, i), NX_OPT_ID))) {
-                if ([host trackOn]) {
-                    NXLog(@"native list: Netflix subtitle picked; fansub off");
-                    [host setTrackOn:NO];
-                }
-                return option;
-            }
-        }
+    // One of Netflix's own subtitle rows (Off included): the fansub track goes off.
+    void* source = NULL;
+    const uint8_t* own = NXFindInSources(picked, &source);
+    if (!own) {
+        return option;
+    }
+    if (wasOn) {
+        NXLog(@"native list: Netflix subtitle picked; fansub off");
+        [host setTrackOn:NO];
+        const uint8_t* now = NXSelectRedrawing(own, source, body, context, which);
+        return now == own ? option : now;
     }
     return option;
 }
@@ -307,6 +391,11 @@ BOOL NXNativeRowInstall(id<NXNativeRowHost> (*host)(void)) {
         { NX_RVA_PICK_STORE, NX_NEW_PICK_STORE },
         { NX_RVA_PICK_PLAYGRAPH, NX_NEW_PICK_PLAYGRAPH },
     };
+    if (*(const uint32_t*)(base + NX_RVA_PICK_STORE_TARGET) != NX_PICK_TARGET_FIRST ||
+        *(const uint32_t*)(base + NX_RVA_PICK_PLAYGRAPH_TARGET) != NX_PICK_TARGET_FIRST) {
+        NXLog(@"native row off: the row-tap targets do not match");
+        return NO;
+    }
     if (memcmp(base + NX_RVA_CAVE, cave, sizeof(cave)) != 0) {
         NXLog(@"native row off: the executable is not patched (use tools/patch_ipa.py)");
         return NO;
@@ -334,6 +423,7 @@ BOOL NXNativeRowInstall(id<NXNativeRowHost> (*host)(void)) {
     slots[0] = (void*)NXStoreOptions;
     slots[1] = (void*)NXPlaygraphOptions;
     slots[2] = (void*)NXPicked;
+    NXImageBase = base;
     NXLog(@"native row installed (slide 0x%lx)", (unsigned long)slide);
     return YES;
 }

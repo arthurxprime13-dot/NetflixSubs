@@ -103,8 +103,9 @@ A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
   switches the fansub off.
 - The row is also added when Netflix has no subtitles for a title.
 - Once the row has been shown, the older tap detection on Netflix's list stands aside.
-- If Netflix's selection does not change (it was already Off), the checkmark may only
-  move after the list is reopened.
+- Netflix redraws its list only when its own selection changes. For Fansub to Off and
+  back (Netflix is on Off both times), it is first given another of its options, then
+  the intended one a moment later, so the checkmark moves.
 - Needs the executable patched; build the IPA instead of injecting in Sideloadly:
 
       python tools/patch_ipa.py <stock.ipa> out/NXSubs.dylib Netflix_26.7.0_NXSubs_native.ipa
