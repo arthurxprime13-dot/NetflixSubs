@@ -8,8 +8,8 @@
 //
 //  Fansub files are frame-timed (Aegisub puts a line's start and end between two
 //  frames), and Netflix's video runs on its own frame grid, so the true delay is a
-//  whole number of frames (plus the grid's phase). Each matched start and end votes
-//  for the frame difference it shows; a clear winner gives a frame-exact delay.
+//  whole number of frames (plus the grid's phase). Each matched start votes for the
+//  frame difference it shows; a clear winner gives a frame-exact delay.
 
 #import <UIKit/UIKit.h>
 
@@ -33,7 +33,7 @@
 // netflix: player times of Netflix's cues (CGPoint x = start, y = end).
 // fansub: the file's spoken lines, sorted by start (NXSubtitles -dialogueTimes).
 // frame: the video's frame duration (s); phase: where Netflix's frames sit on that
-// grid, in [0, frame) (0 when unknown).
+// grid, in (-frame/2, frame/2] (0 when unknown; other values are folded into it).
 NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fansub, double frame, double phase);
 
 // The first frame time at or after t on the grid (frame, phase): the frame on which

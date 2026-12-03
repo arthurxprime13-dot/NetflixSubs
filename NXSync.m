@@ -97,8 +97,28 @@ NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fans
     if (!(frame > 0.01 && frame < 0.1)) {
         frame = 1001.0 / 24000;
     }
-    if (!(phase >= 0 && phase < frame)) {
+    if (!isfinite(phase)) {
         phase = 0;
+    }
+    phase = fmod(phase, frame);  // into (-frame/2, frame/2]: a grid 2 ms before 0 is -2 ms
+    if (phase > frame / 2) {
+        phase -= frame;
+    } else if (phase <= -frame / 2) {
+        phase += frame;
+    }
+    // Cues a seek cut short or ran backwards are dropped.
+    NSMutableArray<NSValue*>* kept = [NSMutableArray array];
+    for (NSValue* cue in netflix) {
+        double length = cue.CGPointValue.y - cue.CGPointValue.x;
+        if (length > 0 && length <= 15) {
+            [kept addObject:cue];
+        }
+    }
+    netflix = kept;
+    n = netflix.count;
+    result.cues = n;
+    if (n == 0) {
+        return result;
     }
     netflix = NXSortedByStart(netflix);
     fansub = NXSortedByStart(fansub);
@@ -185,15 +205,17 @@ NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fans
     result.spread = spread;
     result.confident = k >= 8 && k * 2 >= n && spread <= 0.35;
 
-    // Frame votes: a matched start (and end) shows on Netflix frame P and on the fansub's
-    // frame Q; P - Q is the delay in whole frames for every line both sides cut on the
-    // same frame (shot changes, mostly). The most voted count wins if it is clear.
+    // Frame votes: a matched start shows on Netflix frame P and on the fansub's frame Q;
+    // P - Q is the delay in whole frames for every line both sides start on the same
+    // frame. The most voted count wins if it is clear. Ends don't vote: Netflix ends a
+    // cue 2 frames before the next one (its gap rule), so ends come out frames short
+    // (Dragon Maid S01E03 on device: starts 18 votes for 21 frames, ends mostly 19).
     if (rate == 1 && k > 0) {
         NSMutableDictionary<NSNumber*, NSNumber*>* tally = [NSMutableDictionary dictionary];
         NSUInteger ballots = 0;
         for (NSUInteger p = 0; p < k; p++) {
             double pairs[2][2] = { { nf[pairCue[p]], fs[pairLine[p]] }, { nfEnd[pairCue[p]], fsEnd[pairLine[p]] } };
-            for (int e = 0; e < 2; e++) {
+            for (int e = 0; e < 1; e++) {  // starts only (see above)
                 double netflixTime = pairs[e][0], fansubTime = pairs[e][1];
                 if (!isfinite(netflixTime) || !isfinite(fansubTime)) {
                     continue;
