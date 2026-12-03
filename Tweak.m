@@ -31,6 +31,7 @@
 #import "NXSubtitles.h"
 #import "NXHUD.h"
 #import "NXLog.h"
+#import "NXNativeRow.h"
 #import "NXMenu.h"
 #import "NXSync.h"
 
@@ -170,7 +171,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
 @end
 
 @interface NXController : NSObject <UIGestureRecognizerDelegate, UIDocumentPickerDelegate, NXPanelActions,
-                                    AVPlayerItemLegibleOutputPushDelegate>
+                                    AVPlayerItemLegibleOutputPushDelegate, NXNativeRowHost>
 @end
 
 @implementation NXController {
@@ -841,7 +842,8 @@ static UIView* NXControllerViewHolding(UIView* view) {
         return;  // not in the Subtitles column
     }
     NSString* text = [self subtitleRowAt:p in:root].text;
-    if (!text.length || [text isEqualToString:@"Off"]) {
+    if (!text.length || [text isEqualToString:@"Off"] || [text hasPrefix:@"Fansub"]) {
+        // (The native fansub row handles its own taps.)
         return;
     }
     NXLog(@"Netflix subtitle picked: %@; fansub track off", text);
@@ -2567,10 +2569,15 @@ static NSString* NXMbps(double bits) {
 
 @end
 
+static id<NXNativeRowHost> NXRowHost(void) {
+    return NXController.shared;
+}
+
 __attribute__((constructor)) static void NXInit(void) {
     @autoreleasepool {
         NXLog(@"loaded into %@ %@", NSBundle.mainBundle.bundleIdentifier,
               [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
+        NXNativeRowInstall(NXRowHost);
         dispatch_async(dispatch_get_main_queue(), ^{
             [NXController.shared start];
         });

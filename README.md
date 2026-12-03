@@ -82,6 +82,25 @@ full-screen player is used, so the Home screen's trailers are left alone.
 - A manually loaded file stays loaded after Netflix restarts; with a folder set, the
   episode's file is loaded again instead.
 
+## Native row (branch `native-row`, not yet tested on a device)
+
+A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
+(`com.netflix.Netflix_v26.7.0_und3fined.ipa`) only: the values are in
+`NXNativeOffsets.h`.
+
+- Tapping the row switches the fansub on and sets Netflix's subtitles to Off; with no
+  file loaded it opens the importer. Tapping a Netflix subtitle switches the fansub off.
+- If Netflix's selection does not change (it was already Off), the checkmark may only
+  move after the list is reopened.
+- Needs the executable patched; build the IPA instead of injecting in Sideloadly:
+
+      python tools/patch_ipa.py <stock.ipa> out/NXSubs.dylib Netflix_26.7.0_NXSubs_native.ipa
+
+  Then sign and install it with Sideloadly **without** injecting the dylib.
+- How: four one-instruction patches in `Argo` branch to stubs in unused header padding,
+  which call the dylib through three pointers in unused `__DATA` space. Until the dylib
+  fills them, the stubs behave like the original code.
+
 ## Install
 
 1. Get `NXSubs.dylib` from the latest GitHub Actions run (artifact **NXSubs**).
