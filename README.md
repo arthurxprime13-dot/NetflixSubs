@@ -58,7 +58,11 @@ Help ─────────────────────────
   AVFoundation reports; "–" means it gave none. A change of picture is written to the log.
 - **Quality log**: `NXSubs.log` records, on lines starting `quality:`, every video stream
   Netflix's manifest filter was shown (with its allow or reject answer) and the variants
-  AVPlayer was given. Read-only; it changes no playback behaviour.
+  AVPlayer was given.
+- **Full Quality** (menu, off by default): Netflix 26.7.0 can reject its higher-VMAF
+  streams, 1080p included, on a phone. With the switch on, a rejected stream is let through
+  if its height passes the filter's screen rule. Close and reopen Netflix after changing it,
+  since a title's streams may already have been filtered. Uses more data.
 - While the fansub is on, Netflix's own subtitles are switched off in the player
   (AVFoundation) and come back when it is switched off.
 - While the menu is open Netflix's controls are hidden (the picture and subtitles stay).

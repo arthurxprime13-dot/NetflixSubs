@@ -128,6 +128,7 @@ static UIColor* NXSecondary(void) {
     NXMenuRow* _alignRow;
     UIButton* _matchAccessory;
     UISwitch* _statsSwitch;
+    UISwitch* _qualitySwitch;
     UILabel* _delayValue;
 }
 
@@ -245,6 +246,17 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     [_alignRow addTarget:self action:@selector(alignToFrame) forControlEvents:UIControlEventTouchUpInside];
     [_stack addArrangedSubview:_alignRow];
 
+    // Video
+    [self addSection:@"Video"];
+    _qualitySwitch = [UISwitch new];
+    _qualitySwitch.onTintColor = UIColor.systemBlueColor;
+    [_qualitySwitch addTarget:self action:@selector(qualitySwitched) forControlEvents:UIControlEventValueChanged];
+    NXMenuRow* quality = [[NXMenuRow alloc] initWithSymbol:@"sparkles.tv" title:@"Full Quality" accessory:_qualitySwitch];
+    quality.detail.text = @"Allow held-back streams · reopen Netflix";
+    quality.detail.hidden = NO;
+    [quality addTarget:self action:@selector(qualityRowTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:quality];
+
     // Help
     [self addSection:@"Help"];
     _statsSwitch = [UISwitch new];
@@ -361,6 +373,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
         [_matchAccessory setImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
     }
     _statsSwitch.on = self.statsOn;
+    _qualitySwitch.on = self.fullQualityOn;
 }
 
 #pragma mark - Actions
@@ -484,6 +497,13 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
 - (void)statsRowTapped {
     [_statsSwitch setOn:!_statsSwitch.on animated:YES];
     [self statsSwitched];
+}
+- (void)qualitySwitched {
+    [self.actions panelSetFullQuality:_qualitySwitch.on];
+}
+- (void)qualityRowTapped {
+    [_qualitySwitch setOn:!_qualitySwitch.on animated:YES];
+    [self qualitySwitched];
 }
 - (void)shareLog {
     [self.actions panelClose];

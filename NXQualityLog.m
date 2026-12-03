@@ -1,6 +1,7 @@
 #import "NXQualityLog.h"
 #import "NXLog.h"
 #import <CoreMedia/CoreMedia.h>
+#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <stdlib.h>
@@ -8,6 +9,12 @@
 
 // Class and selector names read from Netflix 26.7.0 (NFPlaylistGeneration, SVOD).
 static const NSUInteger kMaxLines = 600;
+// The height rule both filters apply in Netflix 26.7.0: stream height under 1.25 times
+// the screen's native long side.
+static const double kMaxHeightPerScreenSide = 1.25;
+
+NSString* const NXFullQualityKey = @"NXSubsFullQuality";
+static double sScreenLongSide;  // native pixels; 0 until read on the main thread
 
 // Calls a no-argument getter only if it exists with the expected return type; "?" otherwise.
 static NSString* NXValue(id object, NSString* name, char type) {
@@ -66,7 +73,23 @@ static BOOL NXOnce(NSString* key) {
     }
 }
 
-static void NXNoteStream(id filter, id stream, id manifest, BOOL allowed) {
+// NO when the height or the screen size can't be read: Netflix's answer then stands.
+static BOOL NXFitsScreen(id stream) {
+    SEL sel = NSSelectorFromString(@"videoHeight");
+    Method method = stream ? class_getInstanceMethod(object_getClass(stream), sel) : NULL;
+    if (!method || sScreenLongSide <= 0) {
+        return NO;
+    }
+    char type[8] = { 0 };
+    method_getReturnType(method, type, sizeof(type));
+    if (type[0] != 'Q') {
+        return NO;
+    }
+    unsigned long long height = ((unsigned long long (*)(id, SEL))objc_msgSend)(stream, sel);
+    return height > 0 && height / sScreenLongSide < kMaxHeightPerScreenSide;
+}
+
+static void NXNoteStream(id filter, id stream, id manifest, BOOL allowed, BOOL lifted) {
     NSString* owner = NSStringFromClass(object_getClass(filter));
     if (NXOnce([NSString stringWithFormat:@"manifest %p %p", filter, manifest])) {
         NXLog(@"quality: %@ filtering manifest %p (movie %@); wifi %@, vmaf ceiling on %@, ceiling %@, force one HD %@ "
@@ -79,7 +102,8 @@ static void NXNoteStream(id filter, id stream, id manifest, BOOL allowed) {
     }
     NSString* line = [NSString stringWithFormat:@"height %@  bitrate %@  vmaf %@  %@  %@", NXValue(stream, @"videoHeight", 'Q'),
                                                 NXValue(stream, @"nominalBitrate", 'Q'), NXValue(stream, @"vmaf", 'q'),
-                                                NXValue(stream, @"streamProfileName", '@'), allowed ? @"allowed" : @"REJECTED"];
+                                                NXValue(stream, @"streamProfileName", '@'),
+                                                allowed ? @"allowed" : lifted ? @"REJECTED, let through by Full Quality" : @"REJECTED"];
     if (NXOnce([NSString stringWithFormat:@"stream %p %@", manifest, line])) {
         NXLog(@"quality: manifest %p  %@", manifest, line);
     }
@@ -125,8 +149,9 @@ static BOOL NXHookFilter(NSString* name) {
     BOOL streams = NXSwap(cls, allowedSel, "B@:@@", ^IMP(IMP original) {
         return imp_implementationWithBlock(^BOOL(id self_, id stream, id manifest) {
             BOOL allowed = ((BOOL (*)(id, SEL, id, id))original)(self_, allowedSel, stream, manifest);
-            NXNoteStream(self_, stream, manifest, allowed);
-            return allowed;
+            BOOL lifted = !allowed && [NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey] && NXFitsScreen(stream);
+            NXNoteStream(self_, stream, manifest, allowed, lifted);
+            return allowed || lifted;
         });
     });
     SEL capSel = NSSelectorFromString(@"videoBitrateCapForFilteredManifest:");
@@ -162,6 +187,12 @@ static void NXHookPending(NSMutableArray<NSString*>* pending, int attempt) {
 }
 
 void NXQualityLogInstall(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CGSize native = UIScreen.mainScreen.nativeBounds.size;
+        sScreenLongSide = MAX(native.width, native.height);
+        NXLog(@"quality: screen long side %.0f px, Full Quality %@", sScreenLongSide,
+              [NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey] ? @"on" : @"off");
+    });
     NSMutableArray* pending = [@[ @"MediaController", @"_TtC4SVOD18SVODManifestFilter" ] mutableCopy];
     NXHookPending(pending, 0);
 }

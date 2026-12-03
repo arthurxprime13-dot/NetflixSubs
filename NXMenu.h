@@ -10,6 +10,8 @@
 //            Dragon Maid S1 subs
 //      Timing ────────────────────────────────
 //      [⏱]  Delay                     (−) +1.0 s (+)
+//      Video ─────────────────────────────────
+//      [▢]  Full Quality                  (switch)
 //      Help ──────────────────────────────────
 //      [📄]  Share Debug Log                     ›
 
@@ -28,6 +30,7 @@
 - (void)panelAlignToFrame;                 // the nearest sign / line starts on this frame
 - (void)panelStepFrame:(NSInteger)count;   // pause and move one frame back (-1) / forward (+1)        // starts, or cancels a running, timing match
 - (void)panelSetStats:(BOOL)on;  // the stats panel
+- (void)panelSetFullQuality:(BOOL)on;  // let through streams Netflix's filter rejects
 @end
 
 // The tweak's Liquid Glass: iOS 26's clear glass with a dark tint (nil before iOS 26).
@@ -45,6 +48,7 @@ UIVisualEffect* NXGlassEffect(void);
 @property (nonatomic) BOOL matching;               // a timing match is running
 @property (nonatomic, copy) NSString* matchStatus; // the match row's detail line
 @property (nonatomic) BOOL statsOn;
+@property (nonatomic) BOOL fullQualityOn;
 - (void)refresh;
 
 // The menu's size for a width, no taller than maxHeight (it scrolls beyond that).

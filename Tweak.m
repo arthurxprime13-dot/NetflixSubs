@@ -748,6 +748,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
                             ? [NSString stringWithFormat:@"Listening… %lu lines", (unsigned long)_matchCues.count]
                             : (_lastMatch ? [NSString stringWithFormat:@"Last: %@", [_lastMatch summary]] : nil);
     _menu.statsOn = [NSUserDefaults.standardUserDefaults boolForKey:kStatsKey];
+    _menu.fullQualityOn = [NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey];
     [_menu refresh];
 }
 
@@ -2487,6 +2488,12 @@ static NSString* NXFourCC(FourCharCode code) {
         [self startMatch];
     }
 }
+- (void)panelSetFullQuality:(BOOL)on {
+    [NSUserDefaults.standardUserDefaults setBool:on forKey:NXFullQualityKey];
+    [NXHaptics tick];
+    NXLog(@"quality: Full Quality switched %@; applies to streams filtered from now on", on ? @"on" : @"off");
+}
+
 - (void)panelSetStats:(BOOL)on {
     [NSUserDefaults.standardUserDefaults setBool:on forKey:kStatsKey];
     [NXHaptics tick];
