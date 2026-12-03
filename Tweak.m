@@ -1097,8 +1097,8 @@ static UIView* NXControllerViewHolding(UIView* view) {
     // switches exactly with Netflix's frame instead of up to half a frame early. The
     // small extra matches NXSync's snap tolerance, so an event timed just past its frame
     // still shows on it.
-    double frame = [self frameDuration];
-    now = NXFrameShowingAt(now, frame, isnan(_gridPhase) ? 0 : _gridPhase) + frame * 0.05;
+    double frameLength = [self frameDuration];
+    now = NXFrameShowingAt(now, frameLength, isnan(_gridPhase) ? 0 : _gridPhase) + frameLength * 0.05;
     CGFloat scale = MIN(UIScreen.mainScreen.scale, kMaxRenderScale);
     CGSize pixels = CGSizeMake(floor(frame.size.width * scale), floor(frame.size.height * scale));
     BOOL changed = NO;
