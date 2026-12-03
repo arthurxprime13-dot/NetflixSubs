@@ -49,7 +49,7 @@ static NSString* const kShowFoldersKey = @"NXSubsShowFolders";  // { show : fold
 static NSString* const kShowFilesKey = @"NXSubsShowFiles";      // { show : imported file name }
 static NSString* const kOffKey = @"NXSubsTrackOff";  // the fansub track is switched off (file kept)
 static NSString* const kRatesKey = @"NXSubsRates";  // { subtitle file name : speed from a timing match }
-static NSString* const kStatsKey = @"NXSubsStats";  // stats for nerds shown
+static NSString* const kStatsKey = @"NXSubsStats";  // the stats panel is shown
 static const NSTimeInterval kMatchLimit = 240;      // a timing match gives up after this long
 static NSString* const kHintKey = @"NXSubsHintShown4";
 
@@ -216,7 +216,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     NSTimer* _matchTimer;
     NXSyncResult* _lastMatch;
 
-    UIVisualEffectView* _stats;  // stats for nerds
+    UIVisualEffectView* _stats;  // the stats panel
     UILabel* _statsLabel;
     __weak UIView* _hiddenControls;       // Netflix's controls layer, hidden while the menu is open
     __weak UIView* _hiddenBrightness;     // Netflix's brightness slider, hidden while we swipe it
@@ -2210,22 +2210,90 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
     [self refreshPanel];
 }
 
-#pragma mark - Stats for nerds
+#pragma mark - Stats
 
 static NSString* NXMbps(double bits) {
     return bits > 0 ? [NSString stringWithFormat:@"%.1f Mbps", bits / 1e6] : @"–";
+}
+
+// A FourCC such as avc1, hvc1 or ec-3 as text.
+static NSString* NXFourCC(FourCharCode code) {
+    char text[5] = { (char)(code >> 24), (char)(code >> 16), (char)(code >> 8), (char)code, 0 };
+    for (int i = 0; i < 4; i++) {
+        if (text[i] < 32 || text[i] > 126) {
+            return [NSString stringWithFormat:@"0x%08x", (unsigned)code];
+        }
+    }
+    return @(text);
 }
 
 - (NSString*)statsText {
     AVPlayer* player = self.player;
     AVPlayerItem* item = player.currentItem;
     NSMutableArray<NSString*>* lines = [NSMutableArray array];
-    AVPlayerItemAccessLogEvent* access = item.accessLog.events.lastObject;
+    // Laid out like mpv's statistics page. Every value is what AVFoundation reports;
+    // Netflix's video is protected, so its decoded frames cannot be inspected. "–"
+    // means AVFoundation gave nothing.
+    NSArray<AVPlayerItemAccessLogEvent*>* events = item.accessLog.events;
+    AVPlayerItemAccessLogEvent* access = events.lastObject;
+    double bytes = 0, downloaded = 0;
+    long dropped = 0, stalls = 0;
+    for (AVPlayerItemAccessLogEvent* e in events) {
+        if (e.numberOfBytesTransferred > 0 && e.segmentsDownloadedDuration > 0) {
+            bytes += e.numberOfBytesTransferred;
+            downloaded += e.segmentsDownloadedDuration;
+        }
+        dropped += MAX(e.numberOfDroppedVideoFrames, 0);
+        stalls += MAX(e.numberOfStalls, 0);
+    }
+    NSString* videoCodec = @"–";
+    NSString* trackSize = @"–";
+    NSString* audioFormat = @"–";
+    float nominalFPS = 0, currentFPS = 0;
+    for (AVPlayerItemTrack* track in item.tracks) {
+        AVAssetTrack* source = track.assetTrack;
+        id first = source.formatDescriptions.firstObject;
+        if (!track.enabled || !source) {
+            continue;
+        }
+        if ([source.mediaType isEqualToString:AVMediaTypeVideo]) {
+            nominalFPS = source.nominalFrameRate;
+            currentFPS = track.currentVideoFrameRate;
+            if (first) {
+                CMFormatDescriptionRef format = (__bridge CMFormatDescriptionRef)first;
+                CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(format);
+                videoCodec = NXFourCC(CMFormatDescriptionGetMediaSubType(format));
+                trackSize = [NSString stringWithFormat:@"%dx%d", d.width, d.height];
+            }
+        } else if ([source.mediaType isEqualToString:AVMediaTypeAudio] && first) {
+            const AudioStreamBasicDescription* a =
+                CMAudioFormatDescriptionGetStreamBasicDescription((__bridge CMAudioFormatDescriptionRef)first);
+            if (a) {
+                audioFormat = [NSString stringWithFormat:@"%@  %u ch  %.0f Hz", NXFourCC(a->mFormatID),
+                                                         (unsigned)a->mChannelsPerFrame, a->mSampleRate];
+            }
+        }
+    }
     CGSize size = item.presentationSize;
-    [lines addObject:[NSString stringWithFormat:@"Video     %.0fx%.0f  %@ (stream %@)", size.width, size.height,
-                                                NXMbps(access.observedBitrate), NXMbps(access.indicatedBitrate)]];
-    [lines addObject:[NSString stringWithFormat:@"Frames    %ld dropped  %ld stalls", (long)MAX(access.numberOfDroppedVideoFrames, 0),
-                                                (long)MAX(access.numberOfStalls, 0)]];
+    AVPlayerLayer* layer = _playerLayer;
+    CGFloat scale = _host.window.screen.scale;
+    CGSize drawn = layer.videoRect.size;
+    CGSize cap = item.preferredMaximumResolution;
+    [lines addObject:[NSString stringWithFormat:@"Video     %@  %@ fps (now %@)", videoCodec,
+                                                nominalFPS > 0 ? [NSString stringWithFormat:@"%.3f", nominalFPS] : @"–",
+                                                currentFPS > 0 ? [NSString stringWithFormat:@"%.1f", currentFPS] : @"–"]];
+    [lines addObject:[NSString stringWithFormat:@"Size      player %.0fx%.0f  track %@", size.width, size.height, trackSize]];
+    [lines addObject:[NSString stringWithFormat:@"On screen %.0fx%.0f px", drawn.width * scale, drawn.height * scale]];
+    [lines addObject:[NSString stringWithFormat:@"Cap       %@  %@",
+                                                cap.width > 0 ? [NSString stringWithFormat:@"%.0fx%.0f", cap.width, cap.height] : @"no size cap",
+                                                item.preferredPeakBitRate > 0 ? NXMbps(item.preferredPeakBitRate) : @"no bitrate cap"]];
+    [lines addObject:[NSString stringWithFormat:@"Bitrate   video %@  declared %@", NXMbps(access.averageVideoBitrate),
+                                                NXMbps(access.indicatedBitrate)]];
+    [lines addObject:[NSString stringWithFormat:@"Fetched   %@ average (%.0f MB / %.0f s)",
+                                                NXMbps(downloaded > 0 ? bytes * 8 / downloaded : 0), bytes / 1e6, downloaded]];
+    [lines addObject:[NSString stringWithFormat:@"Network   %@ download speed", NXMbps(access.observedBitrate)]];
+    [lines addObject:[NSString stringWithFormat:@"Audio     %@", audioFormat]];
+    [lines addObject:[NSString stringWithFormat:@"Frames    %ld dropped  %ld stalls", dropped, stalls]];
     double now = CMTimeGetSeconds(player.currentTime);
     double ahead = 0;
     for (NSValue* range in item.loadedTimeRanges) {
@@ -2292,6 +2360,15 @@ static NSString* NXMbps(double bits) {
         [window addSubview:_stats];
     }
     _statsLabel.text = [self statsText];
+    // The whole panel goes to the log when the picture changes.
+    static NSString* logged;
+    CGSize picture = self.player.currentItem.presentationSize;
+    NSString* key = [NSString stringWithFormat:@"%p %.0fx%.0f %.0f", self.player.currentItem, picture.width, picture.height,
+                                               self.player.currentItem.accessLog.events.lastObject.indicatedBitrate];
+    if (![key isEqualToString:logged]) {
+        logged = key;
+        NXLog(@"stats: %@", [_statsLabel.text stringByReplacingOccurrencesOfString:@"\n" withString:@" / "]);
+    }
     CGSize text = [_statsLabel sizeThatFits:CGSizeMake(window.bounds.size.width * 0.5, CGFLOAT_MAX)];
     UIEdgeInsets safe = window.safeAreaInsets;
     CGFloat width = text.width + 24, height = text.height + 16;

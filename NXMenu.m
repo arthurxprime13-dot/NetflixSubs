@@ -250,7 +250,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     _statsSwitch = [UISwitch new];
     _statsSwitch.onTintColor = UIColor.systemBlueColor;
     [_statsSwitch addTarget:self action:@selector(statsSwitched) forControlEvents:UIControlEventValueChanged];
-    NXMenuRow* stats = [[NXMenuRow alloc] initWithSymbol:@"chart.bar.xaxis" title:@"Stats for Nerds" accessory:_statsSwitch];
+    NXMenuRow* stats = [[NXMenuRow alloc] initWithSymbol:@"chart.bar.xaxis" title:@"Stats" accessory:_statsSwitch];
     stats.detail.text = @"Netflix stream and fansub timing";
     stats.detail.hidden = NO;
     [stats addTarget:self action:@selector(statsRowTapped) forControlEvents:UIControlEventTouchUpInside];

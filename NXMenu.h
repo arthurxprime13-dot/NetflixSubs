@@ -27,7 +27,7 @@
 - (void)panelMatchTiming;
 - (void)panelAlignToFrame;                 // the nearest sign / line starts on this frame
 - (void)panelStepFrame:(NSInteger)count;   // pause and move one frame back (-1) / forward (+1)        // starts, or cancels a running, timing match
-- (void)panelSetStats:(BOOL)on;  // stats for nerds
+- (void)panelSetStats:(BOOL)on;  // the stats panel
 @end
 
 // The tweak's Liquid Glass: iOS 26's clear glass with a dark tint (nil before iOS 26).

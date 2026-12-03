@@ -52,9 +52,10 @@ Help ─────────────────────────
   result sets the delay, and a speed correction if the release drifts over 5+ minutes;
   the log records the result, the Netflix episode length and the fansub's last line.
   Tap the row again to stop early.
-- **Stats for Nerds**: a glass panel at the top right with Netflix's resolution and bitrate,
-  dropped frames, buffer, audio / subtitle tracks, and the fansub's delay, speed, libass
-  render time, length and last match.
+- **Stats**: a glass panel at the top right, laid out like mpv's statistics: codec, frame
+  rate, size, on-screen size, any resolution / bitrate cap, bitrates, download speed,
+  audio format, dropped frames, buffer, tracks and the fansub's timing. The values are what
+  AVFoundation reports; "–" means it gave none. A change of picture is written to the log.
 - While the fansub is on, Netflix's own subtitles are switched off in the player
   (AVFoundation) and come back when it is switched off.
 - While the menu is open Netflix's controls are hidden (the picture and subtitles stay).
