@@ -210,6 +210,11 @@ typedef NS_ENUM(NSInteger, NXPick) {
     double _gridPhase;        // where Netflix's frames sit on the frame grid (s); NAN until known
     NSString* _gridSource;    // how _gridPhase was learned
     BOOL _loggedDisplayLead;
+    // Subtitle drawing, measured: frames that had to wait for the renderer.
+    CFTimeInterval _waitSince;    // when the frame now wanted was first missing; 0 if none
+    NSUInteger _waits;
+    double _longestWait;          // ms
+    CFTimeInterval _drawReportAt;
     __weak AVPlayerItem* _frameItem;  // the item _frameCached belongs to
     double _frameCached;
     NXRateMeter _rateMeter;   // measures _frameItem's frame rate
@@ -275,6 +280,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     self = [super init];
     if (self) {
         _subtitles = [NXSubtitles new];
+        [self watchFrames:_subtitles];
         _netflixSubtitleLayers = [NSHashTable weakObjectsHashTable];
         _shifted = [NSHashTable weakObjectsHashTable];
         _rate = 1;
@@ -1055,8 +1061,45 @@ static UIView* NXControllerViewHolding(UIView* view) {
     _gridSource = source;
 }
 
+// A frame the renderer finished: shown at once rather than at the next tick.
+- (void)watchFrames:(NXSubtitles*)subtitles {
+    _waitSince = 0;
+    __weak NXController* weakSelf = self;
+    subtitles.onFrameReady = ^{
+        NXController* me = weakSelf;
+        AVPlayerLayer* playerLayer = me ? me->_playerLayer : nil;
+        UIView* host = me ? me->_host : nil;
+        if (!playerLayer || !host || !me->_subtitleView) {
+            return;
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [me drawSubtitles:playerLayer host:host];
+        [CATransaction commit];
+    };
+}
+
+// Every 10 s, if drawing had to wait: how often, how long, and the slowest render.
+- (void)reportDrawing {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now < _drawReportAt) {
+        return;
+    }
+    _drawReportAt = now + 10;
+    NSString* slowest = [_subtitles takeSlowestRender];
+    if (_waits) {
+        NXLog(@"subtitle drawing: %lu frames waited for the renderer in the last 10 s (longest %.0f ms); slowest render %@",
+              (unsigned long)_waits, _longestWait, slowest ?: @"–");
+    } else if (slowest && slowest.doubleValue >= 20) {  // the text starts with the milliseconds
+        NXLog(@"subtitle drawing: no waits; slowest render %@ (drawn ahead, so it didn't show late)", slowest);
+    }
+    _waits = 0;
+    _longestWait = 0;
+}
+
 - (void)drawSubtitles:(AVPlayerLayer*)playerLayer host:(UIView*)host {
     if (![self trackOn]) {
+        _waitSince = 0;
         if (_subtitleView.layer.contents) {
             _subtitleView.layer.contents = nil;
         }
@@ -1089,14 +1132,29 @@ static UIView* NXControllerViewHolding(UIView* view) {
     now = NXFrameShowingAt(now, frameLength, isnan(_gridPhase) ? 0 : _gridPhase) + frameLength * 0.05;
     CGFloat scale = MIN(UIScreen.mainScreen.scale, kMaxRenderScale);
     CGSize pixels = CGSizeMake(floor(frame.size.width * scale), floor(frame.size.height * scale));
-    BOOL changed = NO;
-    CGImageRef image = [_subtitles copyImageAt:now * _rate - _delay pixels:pixels changed:&changed];
-    if (changed) {
-        _subtitleView.layer.contents = (__bridge id)image;
+    BOOL ready = NO;
+    CGImageRef image = [_subtitles copyImageAt:now * _rate - _delay pixels:pixels ready:&ready];
+    if (ready) {
+        if (_subtitleView.layer.contents != (__bridge id)image) {
+            _subtitleView.layer.contents = (__bridge id)image;
+        }
+        if (_waitSince > 0) {
+            double waited = (CACurrentMediaTime() - _waitSince) * 1000;
+            _waits++;
+            _longestWait = MAX(_longestWait, waited);
+            _waitSince = 0;
+        }
+    } else if (_waitSince == 0) {
+        _waitSince = CACurrentMediaTime();  // the old picture stays until the new one is ready
     }
     if (image) {
         CGImageRelease(image);
     }
+    // Playing: the next video frame is rendered while this one shows, so it is ready in time.
+    if (playerLayer.player.rate > 0) {
+        [_subtitles prepareImageAt:(now + frameLength) * _rate - _delay pixels:pixels];
+    }
+    [self reportDrawing];
 }
 
 #pragma mark - Loading subtitles
@@ -1137,6 +1195,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
             }
             NXSubtitles* old = self->_subtitles;
             self->_subtitles = fresh;
+            [self watchFrames:fresh];
             [old unload];
             self->_subtitleName = url.lastPathComponent;
             self->_delay = [self savedDelayFor:self->_subtitleName];
@@ -2498,7 +2557,7 @@ static NSString* NXFourCC(FourCharCode code) {
         [lines addObject:[NSString stringWithFormat:@"Fansub    %@", _subtitleName.stringByDeletingPathExtension]];
         [lines addObject:[NSString stringWithFormat:@"          %d lines  PlayRes %.0fx%.0f  %@", _subtitles.lineCount,
                                                     res.width, res.height, [self trackOn] ? @"on" : @"off"]];
-        [lines addObject:[NSString stringWithFormat:@"Timing    delay %+.2f s  speed %+.0f ppm  libass %.1f ms", _delay,
+        [lines addObject:[NSString stringWithFormat:@"Timing    delay %+.2f s  speed %+.0f ppm  render %.1f ms", _delay,
                                                     (_rate - 1) * 1e6, _subtitles.renderMs]];
         [lines addObject:[NSString stringWithFormat:@"Length    Netflix %@  fansub last line %@", NXTime([self duration]),
                                                     NXTime(_subtitles.lastLineEnd)]];

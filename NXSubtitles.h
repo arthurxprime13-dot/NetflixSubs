@@ -17,10 +17,18 @@
 // Size of the video picture in pixels (for the script's aspect ratio).
 @property (nonatomic) CGSize videoSize;
 
-// Draws the subtitles for `seconds` into an image the size of `pixels`
-// (the on-screen video rectangle in pixels). *changed is NO when the picture is
-// the same as last time (so the caller can keep the old image).
-- (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels changed:(BOOL*)changed CF_RETURNS_RETAINED;
+// The subtitles for `seconds` as an image the size of `pixels` (the on-screen video
+// rectangle in pixels). Rendering runs on a background queue: when that frame is ready
+// *ready is YES and the result is its picture (NULL = nothing on screen); otherwise it
+// is requested (replacing an older request) and onFrameReady runs on the main thread
+// once it is done. Main thread.
+- (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels ready:(BOOL*)ready CF_RETURNS_RETAINED;
+
+// Renders a frame ahead of time (the next video frame while playing). Main thread.
+- (void)prepareImageAt:(double)seconds pixels:(CGSize)pixels;
+
+// Called on the main thread when a frame asked for by copyImageAt: is ready.
+@property (nonatomic, copy) void (^onFrameReady)(void);
 
 - (void)unload;
 
@@ -28,7 +36,9 @@
 @property (nonatomic, readonly) int lineCount;
 @property (nonatomic, readonly) CGSize playRes;
 @property (nonatomic, readonly) double lastLineEnd;   // seconds
-@property (nonatomic, readonly) double renderMs;      // libass time for the last new frame
+@property (nonatomic, readonly) double renderMs;      // libass + blending time for the last new frame
+// The slowest render since the last call, as text (nil if none), and resets it.
+- (NSString*)takeSlowestRender;
 // Start/end (seconds, as CGPoint x/y) of spoken lines: sign, song, karaoke and
 // positioned events are left out; sorted by start, one per start time.
 - (NSArray<NSValue*>*)dialogueTimes;

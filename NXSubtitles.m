@@ -13,12 +13,35 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
     NXLog(@"libass: %s", line);
 }
 
+typedef struct {
+    long long ms;
+    int w, h;
+    BOOL valid;
+    CGImageRef image;  // NULL = nothing on screen at that time
+    unsigned long age;
+} NXFrameSlot;
+
+static const int kSlots = 6;
+static void* kRenderQueueKey = &kRenderQueueKey;
+
 @implementation NXSubtitles {
     ASS_Library* _library;
     ASS_Renderer* _renderer;
     ASS_Track* _track;
+    // Worker (render queue) only.
     CGSize _framePixels;
-    CGImageRef _last;
+    CGImageRef _last;  // the worker's previous picture, reused when libass reports no change
+    BOOL _lastValid;
+    // Shared, under @synchronized(self).
+    dispatch_queue_t _renderQueue;
+    BOOL _closed;
+    BOOL _working, _wantNow, _wantNext;
+    long long _nowMs, _nextMs;
+    int _wantW, _wantH;
+    CGSize _wantStorage;
+    NXFrameSlot _slots[6];
+    unsigned long _age;
+    double _renderMs, _slowestMs, _slowestLibassMs, _slowestAt;
 }
 
 + (NSURL*)fontsFolder {
@@ -34,10 +57,25 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
 }
 
 - (BOOL)loaded {
-    return _track != NULL;
+    return _track != NULL && !_closed;
 }
 
 - (void)unload {
+    @synchronized(self) {
+        _closed = YES;
+        _wantNow = _wantNext = NO;
+        for (int i = 0; i < kSlots; i++) {
+            if (_slots[i].image) {
+                CGImageRelease(_slots[i].image);
+            }
+            _slots[i] = (NXFrameSlot){ 0 };
+        }
+    }
+    // Wait for a render in progress (unless this is the render queue itself).
+    if (_renderQueue && dispatch_get_specific(kRenderQueueKey) != (__bridge void*)self) {
+        dispatch_sync(_renderQueue, ^{
+        });
+    }
     if (_track) {
         ass_free_track(_track);
         _track = NULL;
@@ -54,6 +92,7 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
         CGImageRelease(_last);
         _last = NULL;
     }
+    _lastValid = NO;
     _name = nil;
     _framePixels = CGSizeZero;
 }
@@ -102,6 +141,9 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
         return NO;
     }
     _name = url.lastPathComponent;
+    @synchronized(self) {
+        _closed = NO;
+    }
     NXLog(@"loaded %@: %d lines, %d styles, PlayRes %dx%d", _name, _track->n_events, _track->n_styles,
           _track->PlayResX, _track->PlayResY);
     return YES;
@@ -273,84 +315,275 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
 }
 
 #pragma mark Rendering
+//
+// All libass work runs on one serial queue, so a heavy sign or a full-screen mask never
+// stalls the main thread (Netflix's scrubber, gestures, the video layer). The main
+// thread asks for frames; the worker renders the newest request first, keeps the last
+// few pictures, and calls onFrameReady so the caller can show it at once.
 
-- (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels changed:(BOOL*)changed {
-    *changed = NO;
-    if (!_track || pixels.width < 2 || pixels.height < 2) {
-        return NULL;
+
+static inline unsigned NXDiv255(unsigned x) {  // x / 255, rounded, for x <= 255 * 255
+    x += 128;
+    return (x + (x >> 8)) >> 8;
+}
+
+static void NXFreeBuffer(void* info, const void* data, size_t size) {
+    free((void*)data);
+}
+
+- (dispatch_queue_t)renderQueue {
+    @synchronized(self) {
+        if (!_renderQueue) {
+            _renderQueue = dispatch_queue_create("nxsubs.render", dispatch_queue_attr_make_with_qos_class(
+                                                                       DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+            dispatch_queue_set_specific(_renderQueue, kRenderQueueKey, (__bridge void*)self, NULL);
+        }
+        return _renderQueue;
     }
-    int w = (int)pixels.width;
-    int h = (int)pixels.height;
+}
+
+// Worker only. A retained picture of the frame (NULL when nothing shows).
+- (CGImageRef)renderFrameMs:(long long)ms width:(int)w height:(int)h storage:(CGSize)storage CF_RETURNS_RETAINED {
     BOOL resized = !CGSizeEqualToSize(_framePixels, CGSizeMake(w, h));
     if (resized) {
         _framePixels = CGSizeMake(w, h);
         ass_set_frame_size(_renderer, w, h);
-        if (self.videoSize.width > 0 && self.videoSize.height > 0) {
-            ass_set_storage_size(_renderer, (int)self.videoSize.width, (int)self.videoSize.height);
+        if (storage.width > 0 && storage.height > 0) {
+            ass_set_storage_size(_renderer, (int)storage.width, (int)storage.height);
         }
     }
     int change = 0;
-    long long ms = (long long)llround(seconds * 1000);
     CFTimeInterval began = CACurrentMediaTime();
     ASS_Image* images = ass_render_frame(_renderer, _track, ms, &change);
-    if (change || resized) {
-        _renderMs = (CACurrentMediaTime() - began) * 1000;
+    CFTimeInterval rendered = CACurrentMediaTime();
+    if (!change && !resized && _lastValid) {
+        return _last ? CGImageRetain(_last) : NULL;  // same picture as the frame before
     }
-    if (!change && !resized) {
-        return _last ? CGImageRetain(_last) : NULL;  // same picture as last time
-    }
-    *changed = YES;
-    if (_last) {
-        CGImageRelease(_last);
-        _last = NULL;
-    }
-    if (!images) {
-        return NULL;  // nothing on screen
-    }
-
-    // Blend libass's alpha bitmaps into a premultiplied BGRA buffer.
-    size_t stride = (size_t)w * 4;
-    uint8_t* buffer = calloc((size_t)h, stride);
-    if (!buffer) {
-        return NULL;
-    }
-    for (ASS_Image* img = images; img; img = img->next) {
-        if (img->w <= 0 || img->h <= 0) {
-            continue;
-        }
-        uint32_t color = img->color;
-        unsigned r = color >> 24, g = (color >> 16) & 0xFF, b = (color >> 8) & 0xFF;
-        unsigned opacity = 255 - (color & 0xFF);
-        for (int y = 0; y < img->h; y++) {
-            int dy = img->dst_y + y;
-            if (dy < 0 || dy >= h) continue;
-            const uint8_t* src = img->bitmap + (size_t)y * img->stride;
-            uint8_t* dst = buffer + (size_t)dy * stride;
-            for (int x = 0; x < img->w; x++) {
-                int dx = img->dst_x + x;
-                if (dx < 0 || dx >= w) continue;
-                unsigned k = src[x] * opacity / 255;  // coverage of this pixel
-                if (!k) continue;
-                uint8_t* p = dst + (size_t)dx * 4;  // B, G, R, A (premultiplied)
-                unsigned inv = 255 - k;
-                p[0] = (uint8_t)((b * k + p[0] * inv) / 255);
-                p[1] = (uint8_t)((g * k + p[1] * inv) / 255);
-                p[2] = (uint8_t)((r * k + p[2] * inv) / 255);
-                p[3] = (uint8_t)(k + p[3] * inv / 255);
+    CGImageRef image = NULL;
+    if (images) {
+        // Blend libass's alpha bitmaps into a premultiplied BGRA buffer.
+        size_t stride = (size_t)w * 4;
+        size_t size = (size_t)h * stride;
+        uint8_t* buffer = calloc(1, size);
+        if (buffer) {
+            for (ASS_Image* img = images; img; img = img->next) {
+                if (img->w <= 0 || img->h <= 0) {
+                    continue;
+                }
+                uint32_t color = img->color;
+                unsigned r = color >> 24, g = (color >> 16) & 0xFF, b = (color >> 8) & 0xFF;
+                unsigned opacity = 255 - (color & 0xFF);
+                if (!opacity) {
+                    continue;
+                }
+                int x0 = MAX(0, -img->dst_x), x1 = MIN(img->w, w - img->dst_x);
+                int y0 = MAX(0, -img->dst_y), y1 = MIN(img->h, h - img->dst_y);
+                for (int y = y0; y < y1; y++) {
+                    const uint8_t* src = img->bitmap + (size_t)y * img->stride;
+                    uint8_t* p = buffer + (size_t)(img->dst_y + y) * stride + (size_t)(img->dst_x + x0) * 4;
+                    for (int x = x0; x < x1; x++, p += 4) {
+                        unsigned k = src[x];
+                        if (!k) {
+                            continue;
+                        }
+                        if (opacity != 255) {
+                            k = NXDiv255(k * opacity);
+                        }
+                        if (k == 255) {  // fully covered: the colour itself
+                            p[0] = (uint8_t)b;
+                            p[1] = (uint8_t)g;
+                            p[2] = (uint8_t)r;
+                            p[3] = 255;
+                            continue;
+                        }
+                        unsigned inv = 255 - k;  // B, G, R, A (premultiplied)
+                        p[0] = (uint8_t)NXDiv255(b * k + p[0] * inv);
+                        p[1] = (uint8_t)NXDiv255(g * k + p[1] * inv);
+                        p[2] = (uint8_t)NXDiv255(r * k + p[2] * inv);
+                        p[3] = (uint8_t)(k + NXDiv255(p[3] * inv));
+                    }
+                }
+            }
+            // The buffer becomes the image's memory (no copy); freed with the image.
+            CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, buffer, size, NXFreeBuffer);
+            if (provider) {
+                CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+                image = CGImageCreate(w, h, 8, 32, stride, space,
+                                      kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, provider, NULL, NO,
+                                      kCGRenderingIntentDefault);
+                CGColorSpaceRelease(space);
+                CGDataProviderRelease(provider);
+            } else {
+                free(buffer);
             }
         }
     }
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(buffer, w, h, 8, stride, space,
-                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-    CGImageRef image = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
-    if (ctx) CGContextRelease(ctx);
-    CGColorSpaceRelease(space);
-    free(buffer);
-    if (image) {
-        _last = CGImageRetain(image);
+    CFTimeInterval done = CACurrentMediaTime();
+    double libassMs = (rendered - began) * 1000, totalMs = (done - began) * 1000;
+    @synchronized(self) {
+        _renderMs = totalMs;
+        if (totalMs > _slowestMs) {
+            _slowestMs = totalMs;
+            _slowestLibassMs = libassMs;
+            _slowestAt = ms / 1000.0;
+        }
     }
+    if (_last) {
+        CGImageRelease(_last);
+    }
+    _last = image ? CGImageRetain(image) : NULL;
+    _lastValid = YES;
     return image;
+}
+
+// Under @synchronized(self). The slot holding this frame, or -1.
+- (int)slotFor:(long long)ms width:(int)w height:(int)h {
+    for (int i = 0; i < kSlots; i++) {
+        if (_slots[i].valid && _slots[i].ms == ms && _slots[i].w == w && _slots[i].h == h) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Worker: takes requests until none is left; the newest "now" request goes first.
+- (void)drainRequests {
+    while (YES) {
+        long long ms;
+        int w, h;
+        CGSize storage;
+        BOOL now;
+        @synchronized(self) {
+            if (_closed || !_track) {
+                _wantNow = _wantNext = NO;
+                _working = NO;
+                return;
+            }
+            if (_wantNow) {
+                now = YES;
+                ms = _nowMs;
+                _wantNow = NO;
+            } else if (_wantNext) {
+                now = NO;
+                ms = _nextMs;
+                _wantNext = NO;
+            } else {
+                _working = NO;
+                return;
+            }
+            w = _wantW;
+            h = _wantH;
+            storage = _wantStorage;
+            if ([self slotFor:ms width:w height:h] >= 0) {
+                continue;  // already there
+            }
+        }
+        CGImageRef image = [self renderFrameMs:ms width:w height:h storage:storage];
+        void (^ready)(void) = nil;
+        @synchronized(self) {
+            int oldest = 0;
+            for (int i = 0; i < kSlots; i++) {
+                if (!_slots[i].valid) {
+                    oldest = i;
+                    break;
+                }
+                if (_slots[i].age < _slots[oldest].age) {
+                    oldest = i;
+                }
+            }
+            if (_slots[oldest].image) {
+                CGImageRelease(_slots[oldest].image);
+            }
+            _slots[oldest] = (NXFrameSlot){ ms, w, h, YES, image, ++_age };
+            ready = now ? self.onFrameReady : nil;
+        }
+        if (ready) {
+            dispatch_async(dispatch_get_main_queue(), ready);
+        }
+    }
+}
+
+- (void)request:(long long)ms now:(BOOL)now width:(int)w height:(int)h {
+    BOOL start = NO;
+    @synchronized(self) {
+        if (_closed || !_track) {
+            return;
+        }
+        if (w != _wantW || h != _wantH) {
+            _wantW = w;
+            _wantH = h;
+        }
+        _wantStorage = self.videoSize;
+        if ([self slotFor:ms width:w height:h] >= 0) {
+            return;
+        }
+        if (now) {
+            _wantNow = YES;  // replaces an older one still waiting: only the newest matters
+            _nowMs = ms;
+        } else {
+            _wantNext = YES;
+            _nextMs = ms;
+        }
+        if (!_working) {
+            _working = YES;
+            start = YES;
+        }
+    }
+    if (start) {
+        __weak NXSubtitles* weakSelf = self;
+        dispatch_async([self renderQueue], ^{
+            [weakSelf drainRequests];
+        });
+    }
+}
+
+static long long NXMs(double seconds) {
+    return isfinite(seconds) ? (long long)llround(seconds * 1000) : LLONG_MIN;
+}
+
+- (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels ready:(BOOL*)ready {
+    *ready = NO;
+    long long ms = NXMs(seconds);
+    if (!_track || _closed || ms == LLONG_MIN || pixels.width < 2 || pixels.height < 2) {
+        return NULL;
+    }
+    int w = (int)pixels.width, h = (int)pixels.height;
+    @synchronized(self) {
+        int slot = [self slotFor:ms width:w height:h];
+        if (slot >= 0) {
+            *ready = YES;
+            _slots[slot].age = ++_age;
+            return _slots[slot].image ? CGImageRetain(_slots[slot].image) : NULL;
+        }
+    }
+    [self request:ms now:YES width:w height:h];
+    return NULL;
+}
+
+- (void)prepareImageAt:(double)seconds pixels:(CGSize)pixels {
+    long long ms = NXMs(seconds);
+    if (ms == LLONG_MIN || pixels.width < 2 || pixels.height < 2) {
+        return;
+    }
+    [self request:ms now:NO width:(int)pixels.width height:(int)pixels.height];
+}
+
+- (double)renderMs {
+    @synchronized(self) {
+        return _renderMs;
+    }
+}
+
+- (NSString*)takeSlowestRender {
+    @synchronized(self) {
+        if (_slowestMs <= 0) {
+            return nil;
+        }
+        NSString* text = [NSString stringWithFormat:@"%.1f ms (libass %.1f ms, blending %.1f ms) at %.3f s in the file",
+                                                    _slowestMs, _slowestLibassMs, _slowestMs - _slowestLibassMs, _slowestAt];
+        _slowestMs = 0;
+        return text;
+    }
 }
 
 @end
