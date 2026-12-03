@@ -209,6 +209,10 @@ typedef NS_ENUM(NSInteger, NXPick) {
     double _gridPhase;        // where Netflix's frames sit on the frame grid (s); NAN until known
     NSString* _gridSource;    // how _gridPhase was learned
     BOOL _loggedDisplayLead;
+    __weak AVPlayerItem* _frameItem;  // the item _frameCached belongs to
+    double _frameCached;
+    double _fpsSum;           // measured frame rate samples for _frameItem
+    NSUInteger _fpsSamples;
 
     // A running timing match: Netflix's own subtitles, heard but not drawn.
     AVPlayerItemLegibleOutput* _matchOutput;
@@ -976,24 +980,70 @@ static UIView* NXControllerViewHolding(UIView* view) {
     return shown;
 }
 
-// The video's frame duration (s): its track's nominal rate, else 23.976 fps.
+// The video's frame duration (s). Netflix's tracks report no nominal rate, so the
+// measured rate (averaged over a few seconds of playback) picks the nearest standard
+// one; 23.976 fps until it is known.
 - (double)frameDuration {
-    for (AVPlayerItemTrack* track in self.player.currentItem.tracks) {
-        if ([track.assetTrack.mediaType isEqualToString:AVMediaTypeVideo] && track.assetTrack.nominalFrameRate > 1) {
-            double fps = track.assetTrack.nominalFrameRate;
-            // 23.976 is reported as 23.976025...; use the exact NTSC ratio when it is one.
-            for (double base = 24; base <= 60; base *= 2) {
-                if (fabs(fps - base * 1000 / 1001) < 0.01) {
-                    return 1001.0 / (base * 1000);
-                }
-            }
-            if (fabs(fps - 29.97) < 0.01) {
-                return 1001.0 / 30000;
-            }
-            return 1 / fps;
-        }
+    AVPlayerItem* item = self.player.currentItem;
+    if (item && item == _frameItem && _frameCached > 0) {
+        return _frameCached;
+    }
+    if (item != _frameItem) {
+        _frameItem = item;
+        _frameCached = 0;
+        _fpsSum = 0;
+        _fpsSamples = 0;
+    }
+    NSString* source = nil;
+    double frame = [self frameDurationOf:item source:&source];
+    if (frame > 0) {
+        _frameCached = frame;
+        NXLog(@"frame rate: %.3f fps (%@)", 1 / frame, source);
+        return frame;
     }
     return 1001.0 / 24000;
+}
+
+// 0 while not known yet.
+- (double)frameDurationOf:(AVPlayerItem*)item source:(NSString* __autoreleasing*)source {
+    static const double standard[] = { 24000.0 / 1001, 24, 25, 30000.0 / 1001, 30, 50, 60000.0 / 1001, 60 };
+    for (AVPlayerItemTrack* track in item.tracks) {
+        if (![track.assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) {
+            continue;
+        }
+        double nominal = track.assetTrack.nominalFrameRate;
+        double fps = nominal;
+        if (nominal > 1) {
+            *source = @"nominal";
+        } else {
+            float current = track.currentVideoFrameRate;  // wobbles around the real rate
+            if (current > 1 && self.player.rate > 0) {
+                _fpsSum += current;
+                _fpsSamples++;
+            }
+            if (_fpsSamples < 120) {  // about 2 s of refreshes at 60 Hz
+                return 0;
+            }
+            fps = _fpsSum / _fpsSamples;
+            *source = [NSString stringWithFormat:@"measured %.2f over %lu samples", fps, (unsigned long)_fpsSamples];
+        }
+        double best = standard[0];
+        for (size_t i = 0; i < sizeof(standard) / sizeof(standard[0]); i++) {
+            if (fabs(standard[i] - fps) < fabs(best - fps)) {
+                best = standard[i];
+            }
+        }
+        // 23.976 and 24 can't be told apart by measuring; Netflix's video is 23.976.
+        if (best == 24 && nominal <= 1) {
+            best = 24000.0 / 1001;
+        }
+        if (fabs(best - fps) > 0.6) {
+            *source = [*source stringByAppendingString:@", no standard rate near it"];
+            return 1 / fps;
+        }
+        return 1 / best;
+    }
+    return 0;
 }
 
 // Where Netflix's frames sit on the grid; learned from a frame step (exact frame times).
@@ -1043,6 +1093,12 @@ static UIView* NXControllerViewHolding(UIView* view) {
     if (!isfinite(now)) {
         return;
     }
+    // Drawn for the frame on screen, like mpv draws for each video frame: an event then
+    // switches exactly with Netflix's frame instead of up to half a frame early. The
+    // small extra matches NXSync's snap tolerance, so an event timed just past its frame
+    // still shows on it.
+    double frame = [self frameDuration];
+    now = NXFrameShowingAt(now, frame, isnan(_gridPhase) ? 0 : _gridPhase) + frame * 0.05;
     CGFloat scale = MIN(UIScreen.mainScreen.scale, kMaxRenderScale);
     CGSize pixels = CGSizeMake(floor(frame.size.width * scale), floor(frame.size.height * scale));
     BOOL changed = NO;
