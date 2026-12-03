@@ -1089,12 +1089,28 @@ static UIView* NXControllerViewHolding(UIView* view) {
         NXLog(@"Now Playing: %@", line);
     }
     NSRegularExpression* episodeTag = [NSRegularExpression regularExpressionWithPattern:@"\\bS\\d+\\s*:\\s*E\\d+" options:0 error:nil];
-    for (NSString* candidate in @[ album ?: @"", artist ?: @"" ]) {
-        NSString* t = [candidate stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (t.length && ![t isEqualToString:title] &&
-            ![episodeTag firstMatchInString:t options:0 range:NSMakeRange(0, t.length)]) {
-            return t;
+    // Netflix 26.7.0 sends title "Netflix - <show>", album "Netflix - S1:E3 “<episode>”".
+    NSRegularExpression* brand = [NSRegularExpression regularExpressionWithPattern:@"^\\s*Netflix\\s*[-–:·]\\s*"
+                                                                           options:0
+                                                                             error:nil];
+    NSString* (^clean)(NSString*) = ^NSString*(NSString* text) {
+        text = text ?: @"";
+        NSString* t = [brand stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:@""];
+        return [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    };
+    BOOL (^isEpisode)(NSString*) = ^BOOL(NSString* text) {
+        return [episodeTag firstMatchInString:text options:0 range:NSMakeRange(0, text.length)] != nil;
+    };
+    title = clean(title);
+    album = clean(album);
+    artist = clean(artist);
+    for (NSString* candidate in @[ album, artist ]) {
+        if (candidate.length && ![candidate isEqualToString:title] && !isEpisode(candidate)) {
+            return candidate;
         }
+    }
+    if (title.length && !isEpisode(title) && (isEpisode(album) || !album.length)) {
+        return title;  // the episode is in the album (or it is a film), so the title is the show
     }
     // A title like "Show: S1:E2 Episode": the part before the episode tag.
     NSTextCheckingResult* m = title ? [episodeTag firstMatchInString:title options:0 range:NSMakeRange(0, title.length)] : nil;

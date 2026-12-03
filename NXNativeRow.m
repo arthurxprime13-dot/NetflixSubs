@@ -14,6 +14,8 @@ typedef struct { uint64_t countAndFlags; void* object; } NXString;
 static NXString (*NXStringFromNS)(NSString*);  // returns a +1 Swift String in x0, x1
 static const void* (*NXTypeByMangledName)(const char* name, size_t length, const void* environment,
                                           const void* const* arguments);
+typedef struct { const void* metadata; size_t state; } NXMetadataResponse;
+static NXMetadataResponse (*NXArrayStorageAccessor)(size_t request, const void* element);  // _ContiguousArrayStorage<T>
 
 typedef struct { void* audio; void* subtitle; } NXPair;
 
@@ -43,7 +45,15 @@ static const void* NXLookUpArrayClass(void) {
     if (!NXNamedLookedUp) {
         NXNamedLookedUp = YES;
         static const char name[] = "s23_ContiguousArrayStorageCy11PrismModels14SubtitleOptionVG";
+        static const char element[] = "11PrismModels14SubtitleOptionV";  // a top-level struct in Argo's __swift5_types
         NXNamedArrayClass = NXTypeByMangledName ? NXTypeByMangledName(name, sizeof(name) - 1, NULL, NULL) : NULL;
+        const void* elementType = NXTypeByMangledName ? NXTypeByMangledName(element, sizeof(element) - 1, NULL, NULL) : NULL;
+        const void* viaAccessor = elementType && NXArrayStorageAccessor ? NXArrayStorageAccessor(0, elementType).metadata : NULL;
+        NXLog(@"native row: lookups: array %p, element %p, array via accessor %p (accessor %s)", NXNamedArrayClass,
+              elementType, viaAccessor, NXArrayStorageAccessor ? "found" : "missing");
+        if (!NXNamedArrayClass) {
+            NXNamedArrayClass = viaAccessor;
+        }
         NXLog(@"native row: array class by name %p%@", NXNamedArrayClass,
               NXSeenArrayClass ? (NXSeenArrayClass == NXNamedArrayClass ? @" (same as Netflix's)" : @" (DIFFERS from Netflix's)") : @"");
     }
@@ -55,7 +65,7 @@ static void NXNoteArrayClass(const void* cls) {
         return;
     }
     NXSeenArrayClass = cls;
-    if (NXNamedLookedUp && cls != NXNamedArrayClass) {
+    if (NXNamedLookedUp && NXNamedArrayClass && cls != NXNamedArrayClass) {
         NXLog(@"native row: Netflix's array class %p differs from the one found by name %p; using Netflix's", cls,
               NXNamedArrayClass);
     }
@@ -312,6 +322,7 @@ BOOL NXNativeRowInstall(id<NXNativeRowHost> (*host)(void)) {
     NXSwiftRelease = dlsym(RTLD_DEFAULT, "swift_bridgeObjectRelease");
     NXStringFromNS = dlsym(RTLD_DEFAULT, "$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ");
     NXTypeByMangledName = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInProcess");  // optional: empty lists only
+    NXArrayStorageAccessor = dlsym(RTLD_DEFAULT, "$ss23_ContiguousArrayStorageCMa");    // optional: empty lists only
     if (!NXSwiftAlloc || !NXSwiftRetain || !NXSwiftRelease || !NXStringFromNS) {
         NXLog(@"native row off: Swift runtime functions not found");
         return NO;
