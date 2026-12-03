@@ -14,3 +14,6 @@
 // Checks the running executable against NXNativeOffsets.h and connects the patched
 // sites. NO (with a log line) on any mismatch; nothing is written then.
 BOOL NXNativeRowInstall(id<NXNativeRowHost> (*host)(void));
+
+// YES once the row has been put in one of Netflix's lists (it then handles the list's taps).
+BOOL NXNativeRowShown(void);

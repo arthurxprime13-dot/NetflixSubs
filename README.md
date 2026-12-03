@@ -58,7 +58,9 @@ Help ─────────────────────────
   AVFoundation reports; "–" means it gave none. A change of picture is written to the log.
 - **Quality log**: `NXSubs.log` records, on lines starting `quality:`, every video stream
   Netflix's manifest filter was shown (with its allow or reject answer) and the variants
-  AVPlayer was given.
+  AVPlayer was given; `checked its first stream` shows each filter hook is reached.
+  Up to 600 lines per manifest (a line says when that runs out). Playback errors are
+  logged too, marked `WITH FULL QUALITY ON` when the switch had let a stream through.
 - **Full Quality** (menu, off by default): Netflix 26.7.0 can reject its higher-VMAF
   streams, 1080p included, on a phone. With the switch on, a rejected stream is let through
   if its height passes the filter's screen rule. Close and reopen Netflix after changing it,
@@ -97,7 +99,10 @@ A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
 `NXNativeOffsets.h`.
 
 - Tapping the row switches the fansub on and sets Netflix's subtitles to Off; with no
-  file loaded it opens the importer. Tapping a Netflix subtitle switches the fansub off.
+  file loaded it opens the importer. Tapping a Netflix subtitle, or Netflix's Off,
+  switches the fansub off.
+- The row is also added when Netflix has no subtitles for a title.
+- Once the row has been shown, the older tap detection on Netflix's list stands aside.
 - If Netflix's selection does not change (it was already Off), the checkmark may only
   move after the list is reopened.
 - Needs the executable patched; build the IPA instead of injecting in Sideloadly:

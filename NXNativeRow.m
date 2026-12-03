@@ -12,6 +12,8 @@ static void* (*NXSwiftRetain)(void*);
 static void (*NXSwiftRelease)(void*);
 typedef struct { uint64_t countAndFlags; void* object; } NXString;
 static NXString (*NXStringFromNS)(NSString*);  // returns a +1 Swift String in x0, x1
+static const void* (*NXTypeByMangledName)(const char* name, size_t length, const void* environment,
+                                          const void* const* arguments);
 
 typedef struct { void* audio; void* subtitle; } NXPair;
 
@@ -21,13 +23,47 @@ enum { kArrayCount = 0x10, kArrayCapacity = 0x18, kArrayElements = 0x20, kMaxOpt
 // The last few arrays seen and the copies made from them. Both are kept alive, so a
 // source address cannot be reused while cached, and a row's closure may still read
 // an element of a slightly older render.
-typedef struct { void* source; void* result; BOOL on; NXString title; } NXCached;
+typedef struct { void* source; void* result; BOOL on; } NXCached;
 static NXCached NXCache[4];
 static NSString* NXCachedTitles[4];
 static unsigned NXCacheNext;
 static NXString NXRowID;  // 13 bytes: stored inline, so equal ids have equal words
 static NXString NXEmpty;
 static id<NXNativeRowHost> (*NXHost)(void);
+static BOOL NXShown;  // the row has been put in a list at least once
+
+// The class of Netflix's subtitle arrays (_ContiguousArrayStorage<PrismModels.SubtitleOption>),
+// needed to build a list when Netflix's own is empty. Taken from a real array when one has
+// been seen; otherwise looked up by name. Either way it is checked against the other.
+static const void* NXSeenArrayClass;
+static const void* NXNamedArrayClass;
+static BOOL NXNamedLookedUp;
+
+static const void* NXLookUpArrayClass(void) {
+    if (!NXNamedLookedUp) {
+        NXNamedLookedUp = YES;
+        static const char name[] = "s23_ContiguousArrayStorageCy11PrismModels14SubtitleOptionVG";
+        NXNamedArrayClass = NXTypeByMangledName ? NXTypeByMangledName(name, sizeof(name) - 1, NULL, NULL) : NULL;
+        NXLog(@"native row: array class by name %p%@", NXNamedArrayClass,
+              NXSeenArrayClass ? (NXSeenArrayClass == NXNamedArrayClass ? @" (same as Netflix's)" : @" (DIFFERS from Netflix's)") : @"");
+    }
+    return NXNamedArrayClass;
+}
+
+static void NXNoteArrayClass(const void* cls) {
+    if (NXSeenArrayClass == cls) {
+        return;
+    }
+    NXSeenArrayClass = cls;
+    if (NXNamedLookedUp && cls != NXNamedArrayClass) {
+        NXLog(@"native row: Netflix's array class %p differs from the one found by name %p; using Netflix's", cls,
+              NXNamedArrayClass);
+    }
+}
+
+static const void* NXArrayClass(void) {
+    return NXSeenArrayClass ?: NXLookUpArrayClass();
+}
 
 static uint8_t* NXElement(void* array, uint64_t index) {
     return (uint8_t*)array + kArrayElements + index * NX_OPT_STRIDE;
@@ -45,9 +81,18 @@ static BOOL NXSameString(NXString a, NXString b) {
     return a.countAndFlags == b.countAndFlags && a.object == b.object;
 }
 
-static BOOL NXPlausibleOptions(void* array) {
+static BOOL NXPlausiblePointer(void* array) {
     uintptr_t p = (uintptr_t)array;
-    if (!p || (p & 7) || (p >> 48)) {
+    return p && !(p & 7) && !(p >> 48);
+}
+
+// Netflix's list has no subtitles at all (Swift's shared empty array, or another empty one).
+static BOOL NXEmptyOptions(void* array) {
+    return NXPlausiblePointer(array) && NXCount(array) == 0;
+}
+
+static BOOL NXPlausibleOptions(void* array) {
+    if (!NXPlausiblePointer(array)) {
         return NO;
     }
     uint64_t count = NXCount(array);
@@ -76,11 +121,19 @@ static void NXRetainElement(const uint8_t* element) {
 // Netflix's array plus the fansub row. Returns a reference owned by the cache, or
 // `source` itself when anything looks wrong.
 static void* NXWithFansubRow(void* source) {
-    if (!NSThread.isMainThread || !NXPlausibleOptions(source)) {
+    BOOL empty = NSThread.isMainThread && NXEmptyOptions(source);
+    const void* cls = NULL;
+    if (empty) {
+        cls = NXArrayClass();
+    } else if (NSThread.isMainThread && NXPlausibleOptions(source)) {
+        cls = *(void**)source;
+        NXNoteArrayClass(cls);
+    }
+    if (!cls) {
         static BOOL logged;
         if (!logged) {
             logged = YES;
-            NXLog(@"native row: subtitle array not usable (main thread %d)", NSThread.isMainThread);
+            NXLog(@"native row: subtitle array not usable (main thread %d, empty %d)", NSThread.isMainThread, empty);
         }
         return source;
     }
@@ -89,16 +142,21 @@ static void* NXWithFansubRow(void* source) {
     NSString* title = [host fansubTrackTitle];
     for (unsigned i = 0; i < 4; i++) {
         if (NXCache[i].source == source && NXCache[i].on == on && [NXCachedTitles[i] isEqualToString:title]) {
+            NXShown = YES;
             return NXCache[i].result;
         }
     }
 
     uint64_t count = NXCount(source);
     size_t size = kArrayElements + (count + 1) * NX_OPT_STRIDE;
-    uint8_t* result = NXSwiftAlloc(*(void**)source, size, 7);
+    uint8_t* result = NXSwiftAlloc(cls, size, 7);
     *(uint64_t*)(result + kArrayCount) = count + 1;
-    *(uint64_t*)(result + kArrayCapacity) = ((count + 1) << 1) | (*(uint64_t*)((uint8_t*)source + kArrayCapacity) & 1);
-    memcpy(result + kArrayElements, NXElement(source, 0), count * NX_OPT_STRIDE);
+    // The low bit ("elements bridge verbatim") is 0 for a struct element such as SubtitleOption.
+    uint64_t flag = empty ? 0 : (*(uint64_t*)((uint8_t*)source + kArrayCapacity) & 1);
+    *(uint64_t*)(result + kArrayCapacity) = ((count + 1) << 1) | flag;
+    if (count) {
+        memcpy(result + kArrayElements, NXElement(source, 0), count * NX_OPT_STRIDE);
+    }
     for (uint64_t i = 0; i < count; i++) {
         NXRetainElement(NXElement(result, i));
         if (on) {
@@ -121,11 +179,12 @@ static void* NXWithFansubRow(void* source) {
         NXSwiftRelease(NXCache[slot].result);
     }
     NXSwiftRetain(source);
-    NXCache[slot] = (NXCached){ source, result, on, label };
+    NXCache[slot] = (NXCached){ source, result, on };
     NXCachedTitles[slot] = [title copy];
-    static BOOL logged;
-    if (!logged) {
-        logged = YES;
+    NXShown = YES;
+    static BOOL logged[2];  // [0] a list with options, [1] an empty list
+    if (!logged[empty]) {
+        logged[empty] = YES;
         NXLog(@"native row: added to Netflix's %llu subtitle options", count);
     }
     return result;
@@ -219,6 +278,10 @@ static BOOL NXUUIDMatches(const struct mach_header_64* header) {
     return NO;
 }
 
+BOOL NXNativeRowShown(void) {
+    return NXShown;
+}
+
 BOOL NXNativeRowInstall(id<NXNativeRowHost> (*host)(void)) {
     intptr_t slide = 0;
     const struct mach_header_64* header = NXMainExecutable(&slide);
@@ -248,6 +311,7 @@ BOOL NXNativeRowInstall(id<NXNativeRowHost> (*host)(void)) {
     NXSwiftRetain = dlsym(RTLD_DEFAULT, "swift_bridgeObjectRetain");
     NXSwiftRelease = dlsym(RTLD_DEFAULT, "swift_bridgeObjectRelease");
     NXStringFromNS = dlsym(RTLD_DEFAULT, "$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ");
+    NXTypeByMangledName = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInProcess");  // optional: empty lists only
     if (!NXSwiftAlloc || !NXSwiftRetain || !NXSwiftRelease || !NXStringFromNS) {
         NXLog(@"native row off: Swift runtime functions not found");
         return NO;

@@ -759,10 +759,11 @@ static UIView* NXControllerViewHolding(UIView* view) {
 }
 
 - (NSString*)fansubTrackTitle {
-    if (!_subtitles.loaded) {
+    NSString* name = _subtitleName.stringByDeletingPathExtension;
+    if (!_subtitles.loaded || !name.length) {
         return @"Fansub Subtitles";
     }
-    return [NSString stringWithFormat:@"Fansub: %@", _subtitleName.stringByDeletingPathExtension];
+    return [NSString stringWithFormat:@"Fansub: %@", name];
 }
 
 - (BOOL)trackOn {
@@ -837,8 +838,8 @@ static UIView* NXControllerViewHolding(UIView* view) {
         [self removePanel];  // Netflix's X: the screen is closing
         return;
     }
-    if (![self trackOn]) {
-        return;
+    if (![self trackOn] || NXNativeRowShown()) {
+        return;  // with the native row in the list, its tap hook switches tracks
     }
     CGRect h = _subtitlesHeading;
     if (p.x < CGRectGetMinX(h) - 30 || p.y < CGRectGetMaxY(h)) {

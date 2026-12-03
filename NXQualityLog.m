@@ -8,13 +8,14 @@
 #include <string.h>
 
 // Class and selector names read from Netflix 26.7.0 (NFPlaylistGeneration, SVOD).
-static const NSUInteger kMaxLines = 600;
+static const NSUInteger kMaxLines = 600;    // per manifest: a new manifest starts a new budget
 // The height rule both filters apply in Netflix 26.7.0: stream height under 1.25 times
 // the screen's native long side.
 static const double kMaxHeightPerScreenSide = 1.25;
 
 NSString* const NXFullQualityKey = @"NXSubsFullQuality";
 static double sScreenLongSide;  // native pixels; 0 until read on the main thread
+static int32_t sLifted;          // streams Full Quality let through since launch
 
 // Calls a no-argument getter only if it exists with the expected return type; "?" otherwise.
 static NSString* NXValue(id object, NSString* name, char type) {
@@ -57,18 +58,51 @@ static NSString* NXIvar(id object, const char* name, char type) {
     return [NSString stringWithFormat:@"%lld", value];
 }
 
-// YES the first time a key is seen, up to the line budget.
-static BOOL NXOnce(NSString* key) {
-    static NSMutableSet* seen;
+static NSMutableSet* sSeen;       // log lines already written (dedupe), this manifest's budget
+static NSMutableSet* sManifests;  // manifest addresses seen
+static BOOL sBudgetWarned;
+
+static void NXSetUpOnce(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        seen = [NSMutableSet set];
+        sSeen = [NSMutableSet set];
+        sManifests = [NSMutableSet set];
     });
-    @synchronized(seen) {
-        if (seen.count >= kMaxLines || [seen containsObject:key]) {
+}
+
+// A manifest not seen before starts a new line budget.
+static void NXBeginManifest(id manifest) {
+    NXSetUpOnce();
+    NSValue* key = [NSValue valueWithPointer:(__bridge const void*)manifest];
+    @synchronized(sSeen) {
+        if ([sManifests containsObject:key]) {
+            return;
+        }
+        if (sManifests.count >= 200) {
+            [sManifests removeAllObjects];
+        }
+        [sManifests addObject:key];
+        [sSeen removeAllObjects];
+        sBudgetWarned = NO;
+    }
+}
+
+// YES the first time a key is seen, up to the line budget; says once when the budget runs out.
+static BOOL NXOnce(NSString* key) {
+    NXSetUpOnce();
+    @synchronized(sSeen) {
+        if ([sSeen containsObject:key]) {
             return NO;
         }
-        [seen addObject:key];
+        if (sSeen.count >= kMaxLines) {
+            if (!sBudgetWarned) {
+                sBudgetWarned = YES;
+                NXLog(@"quality: %lu lines logged for this manifest; the rest of it is not logged",
+                      (unsigned long)kMaxLines);
+            }
+            return NO;
+        }
+        [sSeen addObject:key];
         return YES;
     }
 }
@@ -90,6 +124,7 @@ static BOOL NXFitsScreen(id stream) {
 }
 
 static void NXNoteStream(id filter, id stream, id manifest, BOOL allowed, BOOL lifted) {
+    NXBeginManifest(manifest);
     NSString* owner = NSStringFromClass(object_getClass(filter));
     if (NXOnce([NSString stringWithFormat:@"manifest %p %p", filter, manifest])) {
         NXLog(@"quality: %@ filtering manifest %p (movie %@); wifi %@, vmaf ceiling on %@, ceiling %@, force one HD %@ "
@@ -146,10 +181,18 @@ static BOOL NXHookFilter(NSString* name) {
         return NO;
     }
     SEL allowedSel = NSSelectorFromString(@"isVideoStreamAllowed:forFilteredManifest:");
+    __block BOOL called = NO;  // the first call is logged: proof the hook is reached
     BOOL streams = NXSwap(cls, allowedSel, "B@:@@", ^IMP(IMP original) {
         return imp_implementationWithBlock(^BOOL(id self_, id stream, id manifest) {
+            if (!called) {
+                called = YES;
+                NXLog(@"quality: %@ checked its first stream (the hook is reached)", name);
+            }
             BOOL allowed = ((BOOL (*)(id, SEL, id, id))original)(self_, allowedSel, stream, manifest);
             BOOL lifted = !allowed && [NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey] && NXFitsScreen(stream);
+            if (lifted) {
+                __atomic_add_fetch(&sLifted, 1, __ATOMIC_RELAXED);
+            }
             NXNoteStream(self_, stream, manifest, allowed, lifted);
             return allowed || lifted;
         });
@@ -158,6 +201,7 @@ static BOOL NXHookFilter(NSString* name) {
     BOOL cap = NXSwap(cls, capSel, "Q@:@", ^IMP(IMP original) {
         return imp_implementationWithBlock(^unsigned long long(id self_, id manifest) {
             unsigned long long value = ((unsigned long long (*)(id, SEL, id))original)(self_, capSel, manifest);
+            NXBeginManifest(manifest);
             if (NXOnce([NSString stringWithFormat:@"cap %p %llu", manifest, value])) {
                 NXLog(@"quality: manifest %p  %@ video bitrate cap %llu (0 = none)", manifest, name, value);
             }
@@ -186,7 +230,41 @@ static void NXHookPending(NSMutableArray<NSString*>* pending, int attempt) {
     });
 }
 
+// " with Full Quality on (N streams let through)" when it may be the cause; "" otherwise.
+static NSString* NXFullQualityNote(void) {
+    int32_t lifted = __atomic_load_n(&sLifted, __ATOMIC_RELAXED);
+    if (![NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey] || lifted == 0) {
+        return @"";
+    }
+    return [NSString stringWithFormat:@" WITH FULL QUALITY ON (%d streams let through); switch it off if this repeats", lifted];
+}
+
+// Playback errors, tagged when Full Quality had let a rejected stream through.
+static void NXWatchPlaybackErrors(void) {
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:AVPlayerItemNewErrorLogEntryNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(NSNotification* note) {
+                        AVPlayerItem* item = note.object;
+                        AVPlayerItemErrorLogEvent* e = item.errorLog.events.lastObject;
+                        if (!e) {
+                            return;
+                        }
+                        NSString* line = [NSString stringWithFormat:@"error %ld %@: %@", (long)e.errorStatusCode,
+                                                                    e.errorDomain ?: @"?", e.errorComment ?: @"no comment"];
+                        if (NXOnce([NSString stringWithFormat:@"%p %@", item, line])) {
+                            NXLog(@"quality: playback %@%@", line, NXFullQualityNote());
+                        }
+                    }];
+    [center addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(NSNotification* note) {
+                        NSError* error = note.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey];
+                        NXLog(@"quality: PLAYBACK STOPPED: %@ (%@ %ld)%@", error.localizedDescription ?: @"no reason given",
+                              error.domain ?: @"?", (long)error.code, NXFullQualityNote());
+                    }];
+}
+
 void NXQualityLogInstall(void) {
+    NXWatchPlaybackErrors();
     dispatch_async(dispatch_get_main_queue(), ^{
         CGSize native = UIScreen.mainScreen.nativeBounds.size;
         sScreenLongSide = MAX(native.width, native.height);
@@ -199,6 +277,13 @@ void NXQualityLogInstall(void) {
 
 void NXQualityLogItem(AVPlayerItem* item) {
     static __weak AVPlayerItem* last;
+    static __weak AVPlayerItem* failed;
+    if (item && item.status == AVPlayerItemStatusFailed && item != failed) {
+        failed = item;
+        NSError* error = item.error;
+        NXLog(@"quality: PLAYER ITEM FAILED: %@ (%@ %ld)%@", error.localizedDescription ?: @"no reason given",
+              error.domain ?: @"?", (long)error.code, NXFullQualityNote());
+    }
     if (!item || item == last) {
         return;
     }
