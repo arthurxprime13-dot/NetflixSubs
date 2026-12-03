@@ -35,6 +35,7 @@
 #import "NXQualityLog.h"
 #import "NXMenu.h"
 #import "NXSync.h"
+#import "NXFrameRate.h"
 
 static const NSTimeInterval kScanInterval = 0.5;
 static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole screen
@@ -211,8 +212,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     BOOL _loggedDisplayLead;
     __weak AVPlayerItem* _frameItem;  // the item _frameCached belongs to
     double _frameCached;
-    double _fpsSum;           // measured frame rate samples for _frameItem
-    NSUInteger _fpsSamples;
+    NXRateMeter _rateMeter;   // measures _frameItem's frame rate
 
     // A running timing match: Netflix's own subtitles, heard but not drawn.
     AVPlayerItemLegibleOutput* _matchOutput;
@@ -980,9 +980,8 @@ static UIView* NXControllerViewHolding(UIView* view) {
     return shown;
 }
 
-// The video's frame duration (s). Netflix's tracks report no nominal rate, so the
-// measured rate (averaged over a few seconds of playback) picks the nearest standard
-// one; 23.976 fps until it is known.
+// The video's frame duration (s). Netflix's tracks report no nominal rate, so it is
+// measured (NXFrameRate.h); 23.976 fps until a standard rate has settled.
 - (double)frameDuration {
     AVPlayerItem* item = self.player.currentItem;
     if (item && item == _frameItem && _frameCached > 0) {
@@ -991,8 +990,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     if (item != _frameItem) {
         _frameItem = item;
         _frameCached = 0;
-        _fpsSum = 0;
-        _fpsSamples = 0;
+        _rateMeter = (NXRateMeter){ 0 };
     }
     NSString* source = nil;
     double frame = [self frameDurationOf:item source:&source];
@@ -1006,42 +1004,32 @@ static UIView* NXControllerViewHolding(UIView* view) {
 
 // 0 while not known yet.
 - (double)frameDurationOf:(AVPlayerItem*)item source:(NSString* __autoreleasing*)source {
-    static const double standard[] = { 24000.0 / 1001, 24, 25, 30000.0 / 1001, 30, 50, 60000.0 / 1001, 60 };
     for (AVPlayerItemTrack* track in item.tracks) {
         if (![track.assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) {
             continue;
         }
         double nominal = track.assetTrack.nominalFrameRate;
-        double fps = nominal;
         if (nominal > 1) {
             *source = @"nominal";
-        } else {
-            float current = track.currentVideoFrameRate;  // wobbles around the real rate
-            if (current > 1 && self.player.rate > 0) {
-                _fpsSum += current;
-                _fpsSamples++;
-            }
-            if (_fpsSamples < 120) {  // about 2 s of refreshes at 60 Hz
-                return 0;
-            }
-            fps = _fpsSum / _fpsSamples;
-            *source = [NSString stringWithFormat:@"measured %.2f over %lu samples", fps, (unsigned long)_fpsSamples];
+            double standard = NXStandardRate(nominal);
+            return 1 / (standard > 0 ? standard : nominal);
         }
-        double best = standard[0];
-        for (size_t i = 0; i < sizeof(standard) / sizeof(standard[0]); i++) {
-            if (fabs(standard[i] - fps) < fabs(best - fps)) {
-                best = standard[i];
-            }
+        if (fabsf(self.player.rate - 1) > 0.01f) {  // paused or another speed: the readings don't count
+            NXRateMeterInterrupt(&_rateMeter);
+            return 0;
         }
-        // 23.976 and 24 can't be told apart by measuring; Netflix's video is 23.976.
-        if (best == 24 && nominal <= 1) {
-            best = 24000.0 / 1001;
-        }
-        if (fabs(best - fps) > 0.6) {
-            *source = [*source stringByAppendingString:@", no standard rate near it"];
+        unsigned closed = _rateMeter.windows;
+        double fps = NXRateMeterAdd(&_rateMeter, track.currentVideoFrameRate);
+        if (fps > 0) {
+            *source = [NSString stringWithFormat:@"measured %.2f, settled after %u windows", _rateMeter.average,
+                                                 _rateMeter.windows];
             return 1 / fps;
         }
-        return 1 / best;
+        if (_rateMeter.windows != closed && _rateMeter.windows <= 5) {
+            NXLog(@"frame rate: not settled, window %u averaged %.2f fps (23.976 used meanwhile)", _rateMeter.windows,
+                  _rateMeter.average);
+        }
+        return 0;
     }
     return 0;
 }
