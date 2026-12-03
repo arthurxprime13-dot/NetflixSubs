@@ -1731,6 +1731,11 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         if (v.hidden || v == _menuButton || v == _hud || v == _subtitleView) {
             continue;
         }
+        // The page left under the player has its own Cast button in its navigation
+        // bar; anchoring there puts our button where it cannot be seen.
+        if ([v isKindOfClass:UINavigationBar.class] || [NSStringFromClass(v.class) isEqualToString:@"_UITAMICAdaptorView"]) {
+            continue;
+        }
         if (NXIsTopBarLabel(v.accessibilityLabel)) {
             CGRect f = [v convertRect:v.bounds toView:window];
             if (CGRectGetMidY(f) < size.height * 0.3 && CGRectGetMidX(f) > size.width * 0.5 && f.size.width < 120 &&
