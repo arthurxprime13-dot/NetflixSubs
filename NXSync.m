@@ -5,8 +5,14 @@
     NSString* drift = fabs(self.rate - 1) > 1e-6
                           ? [NSString stringWithFormat:@", speed %+.0f ppm", (self.rate - 1) * 1e6]
                           : @"";
-    return [NSString stringWithFormat:@"delay %+.2f s%@, %lu of %lu lines matched, spread %.2f s%@", self.delay, drift,
-                                      (unsigned long)self.matched, (unsigned long)self.cues, self.spread,
+    NSString* frames = self.snapped
+                           ? [NSString stringWithFormat:@" = %ld frames (%lu of %lu votes; next %ld frames: %lu; before snapping %+.3f s)",
+                                                        self.frames, (unsigned long)self.votes, (unsigned long)self.ballots,
+                                                        self.runnerUp, (unsigned long)self.runnerUpVotes, self.rawDelay]
+                           : [NSString stringWithFormat:@" (not snapped to frames: %lu of %lu votes for %ld)",
+                                                        (unsigned long)self.votes, (unsigned long)self.ballots, self.frames];
+    return [NSString stringWithFormat:@"delay %+.3f s%@%@, %lu of %lu lines matched, spread %.3f s%@", self.delay, frames,
+                                      drift, (unsigned long)self.matched, (unsigned long)self.cues, self.spread,
                                       self.confident ? @"" : @" (not sure)"];
 }
 @end
@@ -16,9 +22,19 @@ static const double kCoarseStep = 0.1;
 static const double kFineStep = 0.01;
 static const double kCap = 1.0;         // a cue further than this from any line counts as this far
 static const double kPairWindow = 0.6;  // a cue and a line this close are a match
+static const double kSnapTolerance = 0.05;  // of a frame: a time this close past a frame counts as on it
+static const double kMaxSnapShift = 0.25;   // s: a frame vote this far from the plain fit is not trusted
 
-// Distance from t to the nearest value in sorted a[0..n).
-static double NXNearest(const double* a, NSUInteger n, double t, double* found) {
+double NXFirstFrameAtOrAfter(double t, double frame, double phase) {
+    return phase + ceil((t - phase) / frame - kSnapTolerance) * frame;
+}
+
+double NXFrameShowingAt(double t, double frame, double phase) {
+    return phase + floor((t - phase) / frame + kSnapTolerance) * frame;
+}
+
+// Index of the value nearest t in sorted a[0..n); its distance in *distance.
+static NSUInteger NXNearest(const double* a, NSUInteger n, double t, double* distance) {
     NSUInteger lo = 0, hi = n;
     while (lo < hi) {
         NSUInteger mid = (lo + hi) / 2;
@@ -29,24 +45,23 @@ static double NXNearest(const double* a, NSUInteger n, double t, double* found) 
         }
     }
     double best = INFINITY;
-    double value = NAN;
+    NSUInteger index = NSNotFound;
     for (NSUInteger i = lo > 0 ? lo - 1 : 0; i <= lo && i < n; i++) {
         double d = fabs(a[i] - t);
         if (d < best) {
             best = d;
-            value = a[i];
+            index = i;
         }
     }
-    if (found) {
-        *found = value;
-    }
-    return best;
+    *distance = best;
+    return index;
 }
 
 static double NXScore(const double* nf, NSUInteger n, const double* fs, NSUInteger m, double offset) {
-    double score = 0;
+    double score = 0, d;
     for (NSUInteger i = 0; i < n; i++) {
-        score += MIN(NXNearest(fs, m, nf[i] + offset, NULL), kCap);
+        NXNearest(fs, m, nf[i] + offset, &d);
+        score += MIN(d, kCap);
     }
     return score;
 }
@@ -64,7 +79,14 @@ static double NXMedian(double* v, NSUInteger n) {
     return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
 }
 
-NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fansub) {
+static NSArray<NSValue*>* NXSortedByStart(NSArray<NSValue*>* values) {
+    return [values sortedArrayUsingComparator:^NSComparisonResult(NSValue* a, NSValue* b) {
+        double x = a.CGPointValue.x, y = b.CGPointValue.x;
+        return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : NSOrderedSame;
+    }];
+}
+
+NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fansub, double frame, double phase) {
     NXSyncResult* result = [NXSyncResult new];
     result.rate = 1;
     NSUInteger n = netflix.count, m = fansub.count;
@@ -72,16 +94,26 @@ NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fans
     if (n == 0 || m == 0) {
         return result;
     }
+    if (!(frame > 0.01 && frame < 0.1)) {
+        frame = 1001.0 / 24000;
+    }
+    if (!(phase >= 0 && phase < frame)) {
+        phase = 0;
+    }
+    netflix = NXSortedByStart(netflix);
+    fansub = NXSortedByStart(fansub);
     double* nf = malloc(n * sizeof(double));
+    double* nfEnd = malloc(n * sizeof(double));
     double* fs = malloc(m * sizeof(double));
+    double* fsEnd = malloc(m * sizeof(double));
     for (NSUInteger i = 0; i < n; i++) {
         nf[i] = netflix[i].CGPointValue.x;
+        nfEnd[i] = netflix[i].CGPointValue.y;
     }
     for (NSUInteger j = 0; j < m; j++) {
         fs[j] = fansub[j].CGPointValue.x;
+        fsEnd[j] = fansub[j].CGPointValue.y;
     }
-    qsort(nf, n, sizeof(double), NXCompareDoubles);
-    qsort(fs, m, sizeof(double), NXCompareDoubles);
 
     // Fansub time ≈ Netflix time + offset: the offset that puts most cues on a line.
     double bestOffset = 0, bestScore = INFINITY;
@@ -104,12 +136,17 @@ NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fans
     // The cues that land on a line, and a fit through them.
     double* px = malloc(n * sizeof(double));
     double* py = malloc(n * sizeof(double));
+    NSUInteger* pairCue = malloc(n * sizeof(NSUInteger));
+    NSUInteger* pairLine = malloc(n * sizeof(NSUInteger));
     NSUInteger k = 0;
     for (NSUInteger i = 0; i < n; i++) {
-        double line;
-        if (NXNearest(fs, m, nf[i] + bestOffset, &line) <= kPairWindow) {
+        double d;
+        NSUInteger j = NXNearest(fs, m, nf[i] + bestOffset, &d);
+        if (j != NSNotFound && d <= kPairWindow) {
             px[k] = nf[i];
-            py[k] = line;
+            py[k] = fs[j];
+            pairCue[k] = i;
+            pairLine[k] = j;
             k++;
         }
     }
@@ -143,13 +180,65 @@ NXSyncResult* NXMatchTimings(NSArray<NSValue*>* netflix, NSArray<NSValue*>* fans
 
     result.rate = rate;
     result.delay = -intercept;  // fansub time = player * rate - delay
+    result.rawDelay = result.delay;
     result.matched = k;
     result.spread = spread;
     result.confident = k >= 8 && k * 2 >= n && spread <= 0.35;
+
+    // Frame votes: a matched start (and end) shows on Netflix frame P and on the fansub's
+    // frame Q; P - Q is the delay in whole frames for every line both sides cut on the
+    // same frame (shot changes, mostly). The most voted count wins if it is clear.
+    if (rate == 1 && k > 0) {
+        NSMutableDictionary<NSNumber*, NSNumber*>* tally = [NSMutableDictionary dictionary];
+        NSUInteger ballots = 0;
+        for (NSUInteger p = 0; p < k; p++) {
+            double pairs[2][2] = { { nf[pairCue[p]], fs[pairLine[p]] }, { nfEnd[pairCue[p]], fsEnd[pairLine[p]] } };
+            for (int e = 0; e < 2; e++) {
+                double netflixTime = pairs[e][0], fansubTime = pairs[e][1];
+                if (!isfinite(netflixTime) || !isfinite(fansubTime)) {
+                    continue;
+                }
+                double P = NXFirstFrameAtOrAfter(netflixTime, frame, phase);
+                double Q = NXFirstFrameAtOrAfter(fansubTime, frame, 0);
+                long vote = lround((P - Q - phase) / frame);
+                tally[@(vote)] = @(tally[@(vote)].unsignedIntegerValue + 1);
+                ballots++;
+            }
+        }
+        long best = 0, second = 0;
+        NSUInteger bestVotes = 0, secondVotes = 0;
+        for (NSNumber* key in tally) {
+            NSUInteger votes = tally[key].unsignedIntegerValue;
+            if (votes > bestVotes || (votes == bestVotes && labs(key.longValue) < labs(best))) {
+                second = best;
+                secondVotes = bestVotes;
+                best = key.longValue;
+                bestVotes = votes;
+            } else if (votes > secondVotes) {
+                second = key.longValue;
+                secondVotes = votes;
+            }
+        }
+        double snappedDelay = best * frame + phase;
+        result.frames = best;
+        result.votes = bestVotes;
+        result.ballots = ballots;
+        result.runnerUp = second;
+        result.runnerUpVotes = secondVotes;
+        if (bestVotes >= 5 && bestVotes * 10 >= ballots * 3 && bestVotes >= secondVotes * 2 &&
+            fabs(snappedDelay - result.rawDelay) <= kMaxSnapShift) {
+            result.delay = snappedDelay;
+            result.snapped = YES;
+        }
+    }
     free(nf);
+    free(nfEnd);
     free(fs);
+    free(fsEnd);
     free(px);
     free(py);
+    free(pairCue);
+    free(pairLine);
     free(diffs);
     return result;
 }

@@ -206,6 +206,9 @@ typedef NS_ENUM(NSInteger, NXPick) {
     BOOL _legibleCleared;
 
     double _rate;  // fansub time = player time * _rate - _delay (1 unless a match found drift)
+    double _gridPhase;        // where Netflix's frames sit on the frame grid (s); NAN until known
+    NSString* _gridSource;    // how _gridPhase was learned
+    BOOL _loggedDisplayLead;
 
     // A running timing match: Netflix's own subtitles, heard but not drawn.
     AVPlayerItemLegibleOutput* _matchOutput;
@@ -271,6 +274,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
         _netflixSubtitleLayers = [NSHashTable weakObjectsHashTable];
         _shifted = [NSHashTable weakObjectsHashTable];
         _rate = 1;
+        _gridPhase = NAN;
         _openFolders = [NSMutableDictionary dictionary];
     }
     return self;
@@ -948,6 +952,71 @@ static UIView* NXControllerViewHolding(UIView* view) {
     [CATransaction commit];
 }
 
+// The item time at which what is drawn now reaches the screen: the display link's
+// target time, converted through the item's timebase (as AVPlayerLayer shows video
+// for that moment). currentTime instead would draw a refresh or two late.
+- (double)displayedItemTime:(AVPlayer*)player {
+    AVPlayerItem* item = player.currentItem;
+    double now = CMTimeGetSeconds(player.currentTime);
+    CMTimebaseRef timebase = item.timebase;
+    CADisplayLink* link = _displayLink;
+    if (!timebase || !link || link.targetTimestamp <= 0) {
+        return now;
+    }
+    CMTime host = CMTimeMakeWithSeconds(link.targetTimestamp, 1000000000);
+    double shown = CMTimeGetSeconds(CMSyncConvertTime(host, CMClockGetHostTimeClock(), timebase));
+    if (!isfinite(shown) || fabs(shown - now) > 0.5) {
+        return now;
+    }
+    if (!_loggedDisplayLead && player.rate > 0) {
+        _loggedDisplayLead = YES;
+        NXLog(@"render clock: drawing %.1f ms ahead of currentTime (display link target, %.0f Hz)", (shown - now) * 1000,
+              link.duration > 0 ? 1 / link.duration : 0);
+    }
+    return shown;
+}
+
+// The video's frame duration (s): its track's nominal rate, else 23.976 fps.
+- (double)frameDuration {
+    for (AVPlayerItemTrack* track in self.player.currentItem.tracks) {
+        if ([track.assetTrack.mediaType isEqualToString:AVMediaTypeVideo] && track.assetTrack.nominalFrameRate > 1) {
+            double fps = track.assetTrack.nominalFrameRate;
+            // 23.976 is reported as 23.976025...; use the exact NTSC ratio when it is one.
+            for (double base = 24; base <= 60; base *= 2) {
+                if (fabs(fps - base * 1000 / 1001) < 0.01) {
+                    return 1001.0 / (base * 1000);
+                }
+            }
+            if (fabs(fps - 29.97) < 0.01) {
+                return 1001.0 / 30000;
+            }
+            return 1 / fps;
+        }
+    }
+    return 1001.0 / 24000;
+}
+
+// Where Netflix's frames sit on the grid; learned from a frame step (exact frame times).
+- (void)learnFrameGridAt:(double)t source:(NSString*)source {
+    double frame = [self frameDuration];
+    if (!isfinite(t)) {
+        return;
+    }
+    double phase = fmod(t, frame);
+    if (phase < 0) {
+        phase += frame;
+    }
+    if (frame - phase < 0.0005) {
+        phase = 0;
+    }
+    if (isnan(_gridPhase) || fabs(phase - _gridPhase) > 0.0005) {
+        NXLog(@"frame grid: %@ at %.4f s, phase %.1f ms of %.2f ms%@", source, t, phase * 1000, frame * 1000,
+              isnan(_gridPhase) ? @"" : [NSString stringWithFormat:@" (was %.1f ms, %@)", _gridPhase * 1000, _gridSource]);
+    }
+    _gridPhase = phase;
+    _gridSource = source;
+}
+
 - (void)drawSubtitles:(AVPlayerLayer*)playerLayer host:(UIView*)host {
     if (![self trackOn]) {
         if (_subtitleView.layer.contents) {
@@ -970,7 +1039,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     if (item && item.presentationSize.width > 0) {
         _subtitles.videoSize = item.presentationSize;
     }
-    double now = CMTimeGetSeconds(playerLayer.player.currentTime);
+    double now = [self displayedItemTime:playerLayer.player];
     if (!isfinite(now)) {
         return;
     }
@@ -2165,9 +2234,12 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
     if (count < 12) {
         return;
     }
-    NXSyncResult* result = NXMatchTimings(_matchCues, [_subtitles dialogueTimes]);
+    double frame = [self frameDuration];
+    double phase = isnan(_gridPhase) ? [self gridPhaseFromCues:_matchCues frame:frame] : _gridPhase;
+    NXSyncResult* result = NXMatchTimings(_matchCues, [_subtitles dialogueTimes], frame, isnan(phase) ? 0 : phase);
     double span = _matchCues.lastObject.CGPointValue.x - _matchCues.firstObject.CGPointValue.x;
-    if (result.confident && (count >= 20 || span >= 90)) {
+    // Done once the frame vote is clear (or, without one, after more lines).
+    if (result.confident && ((result.snapped && count >= 20) || count >= 45 || span >= 240)) {
         [self finishMatch:nil];
     }
 }
@@ -2193,8 +2265,25 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
             [item selectMediaOption:[self trackOn] ? nil : _matchBefore inMediaSelectionGroup:group];
         }
     }
-    NXSyncResult* result = NXMatchTimings(_matchCues, [_subtitles dialogueTimes]);
+    double frame = [self frameDuration];
+    double phase = isnan(_gridPhase) ? [self gridPhaseFromCues:_matchCues frame:frame] : _gridPhase;
+    NXSyncResult* result = NXMatchTimings(_matchCues, [_subtitles dialogueTimes], frame, isnan(phase) ? 0 : phase);
     _lastMatch = result;
+    NXLog(@"timing match: frame %.3f ms, grid phase %@", frame * 1000,
+          isnan(phase) ? @"unknown (0 used)"
+                       : [NSString stringWithFormat:@"%.1f ms (%@)", phase * 1000, isnan(_gridPhase) ? @"from the cues" : _gridSource]);
+    // Every cue, for checking the match offline: start-end in ms.
+    NSMutableArray* cueText = [NSMutableArray array];
+    for (NSValue* cue in _matchCues) {
+        [cueText addObject:[NSString stringWithFormat:@"%.0f-%.0f", cue.CGPointValue.x * 1000, cue.CGPointValue.y * 1000]];
+        if (cueText.count == 40) {
+            NXLog(@"timing match cues: %@", [cueText componentsJoinedByString:@" "]);
+            [cueText removeAllObjects];
+        }
+    }
+    if (cueText.count) {
+        NXLog(@"timing match cues: %@", [cueText componentsJoinedByString:@" "]);
+    }
     double duration = [self duration];
     NXLog(@"timing match (%@, %@ subtitles): %@; Netflix episode %@, fansub's last line %@", reason ?: @"done",
           _matchLanguage, [result summary], NXTime(duration), NXTime(_subtitles.lastLineEnd));
@@ -2213,7 +2302,8 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         [_hud showTitle:@"Timing matched"
                   image:@"checkmark.circle.fill"
                fraction:-1
-                   left:[NSString stringWithFormat:@"delay %+.2f s%@", _delay,
+                   left:[NSString stringWithFormat:@"delay %+.3f s%@%@", _delay,
+                                                   result.snapped ? [NSString stringWithFormat:@" (%ld fr)", result.frames] : @"",
                                                    fabs(_rate - 1) > 1e-6 ? [NSString stringWithFormat:@" · speed %+.0f ppm", (_rate - 1) * 1e6] : @""]
                   right:[NSString stringWithFormat:@"%lu/%lu lines", (unsigned long)result.matched, (unsigned long)result.cues]
                    hold:NO];
@@ -2228,6 +2318,32 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
     }
     _matchCues = nil;
     [self refreshPanel];
+}
+
+// Netflix's cues are usually timed on its frames: if most cue starts share one spot
+// within the frame, that is the grid's phase. NAN when they don't agree.
+- (double)gridPhaseFromCues:(NSArray<NSValue*>*)cues frame:(double)frame {
+    NSUInteger bins = (NSUInteger)ceil(frame * 1000);
+    if (cues.count < 8 || bins < 8 || bins > 100) {
+        return NAN;
+    }
+    NSUInteger counts[100] = { 0 };
+    for (NSValue* cue in cues) {
+        double phase = fmod(cue.CGPointValue.x, frame);
+        counts[(NSUInteger)floor(phase * 1000) % bins]++;
+    }
+    NSUInteger best = 0, bestCount = 0;
+    for (NSUInteger b = 0; b < bins; b++) {  // a 3 ms window, wrapping around
+        NSUInteger c = counts[(b + bins - 1) % bins] + counts[b] + counts[(b + 1) % bins];
+        if (c > bestCount) {
+            bestCount = c;
+            best = b;
+        }
+    }
+    if (bestCount * 10 < cues.count * 4) {
+        return NAN;  // finishMatch then logs the phase as unknown
+    }
+    return (best + 0.5) / 1000.0;
 }
 
 #pragma mark - Stats
@@ -2447,8 +2563,12 @@ static NSString* NXFourCC(FourCharCode code) {
         [player seekToTime:target toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
     }
     [NXHaptics tick];
+    BOOL stepped = (count > 0 && item.canStepForward) || (count < 0 && item.canStepBackward);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         double now = CMTimeGetSeconds(self.player.currentTime);
+        if (stepped && self.player.rate == 0) {
+            [self learnFrameGridAt:now source:@"frame step"];
+        }
         [self->_hud showTitle:[NSString stringWithFormat:@"%@.%03d", NXTime(floor(now)), (int)((now - floor(now)) * 1000)]
                         image:count > 0 ? @"forward.frame" : @"backward.frame"
                      fraction:-1
@@ -2481,15 +2601,23 @@ static NSString* NXFourCC(FourCharCode code) {
     }
     double start = [event[@"start"] doubleValue];
     double before = _delay;
-    // 5 ms past its start, so the event is on at this frame and off on the one before.
-    _delay = round((now * _rate - start - 0.005) * 1000) / 1000;
+    // Frame-exact: the Netflix frame showing now (P) and the file's frame on which the
+    // event first shows (Q, the first frame time at or after its start); the delay maps
+    // P onto Q, so the event comes on with this frame and is off on the one before.
+    double frame = [self frameDuration];
+    double phase = isnan(_gridPhase) ? 0 : _gridPhase;
+    double P = NXFrameShowingAt(now, frame, phase);
+    double Q = NXFirstFrameAtOrAfter(start, frame, 0);
+    _delay = P * _rate - Q;
     [self saveDelay];
     [self refreshPanel];
     [NSUserDefaults.standardUserDefaults setBool:NO forKey:kOffKey];
     [self setTrackOn:YES];
     [NXHaptics success];
-    NXLog(@"aligned \"%@\" (%@ at %.3f s in the file) to the frame at %.3f s: delay %+.3f s (was %+.3f s)", event[@"label"],
-          [event[@"sign"] boolValue] ? @"sign" : @"line", start, now, _delay, before);
+    NXLog(@"aligned \"%@\" (%@ at %.3f s in the file, its frame %.4f s) to Netflix's frame %.4f s (now %.4f s, grid "
+          @"phase %.1f ms%@): delay %+.4f s = %.2f frames (was %+.3f s)",
+          event[@"label"], [event[@"sign"] boolValue] ? @"sign" : @"line", start, Q, P, now, phase * 1000,
+          isnan(_gridPhase) ? @", assumed" : [@", from " stringByAppendingString:_gridSource], _delay, _delay / frame, before);
     [_hud showTitle:[NSString stringWithFormat:@"Aligned: %@", event[@"label"]]
               image:@"scope"
            fraction:-1
