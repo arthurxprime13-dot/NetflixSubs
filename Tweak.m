@@ -32,6 +32,7 @@
 #import "NXHUD.h"
 #import "NXLog.h"
 #import "NXNativeRow.h"
+#import "NXQualityLog.h"
 #import "NXMenu.h"
 #import "NXSync.h"
 
@@ -359,6 +360,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     [self findNetflixSubtitleLayers];
     [self placeMenuButton];
     [self checkLength];
+    NXQualityLogItem(self.player.currentItem);
     if (_matchOutput && self.player.currentItem != _matchItem) {
         [self finishMatch:@"the episode changed"];
     }
@@ -2660,6 +2662,7 @@ __attribute__((constructor)) static void NXInit(void) {
         NXLog(@"loaded into %@ %@", NSBundle.mainBundle.bundleIdentifier,
               [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
         NXNativeRowInstall(NXRowHost);
+        NXQualityLogInstall();
         dispatch_async(dispatch_get_main_queue(), ^{
             [NXController.shared start];
         });

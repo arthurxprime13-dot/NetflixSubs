@@ -56,6 +56,9 @@ Help ─────────────────────────
   rate, size, on-screen size, any resolution / bitrate cap, bitrates, download speed,
   audio format, dropped frames, buffer, tracks and the fansub's timing. The values are what
   AVFoundation reports; "–" means it gave none. A change of picture is written to the log.
+- **Quality log**: `NXSubs.log` records, on lines starting `quality:`, every video stream
+  Netflix's manifest filter was shown (with its allow or reject answer) and the variants
+  AVPlayer was given. Read-only; it changes no playback behaviour.
 - While the fansub is on, Netflix's own subtitles are switched off in the player
   (AVFoundation) and come back when it is switched off.
 - While the menu is open Netflix's controls are hidden (the picture and subtitles stay).
