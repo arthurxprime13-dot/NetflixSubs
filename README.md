@@ -61,6 +61,11 @@ Help ─────────────────────────
   AVPlayer was given; `checked its first stream` shows each filter hook is reached.
   Up to 600 lines per manifest (a line says when that runs out). Playback errors are
   logged too, marked `WITH FULL QUALITY ON` when the switch had let a stream through.
+- **Timing probe**: `NXSubs-timing.txt` records Netflix's own stream timing, to compare
+  with a Blu-ray's cuts: each movie header's fragment durations and the segment durations
+  of the playlists AVPlayer is given, plus the playing item's exact duration. Numbers
+  only, no URLs. **Share Debug Log** sends it along with the log. Close and reopen Netflix
+  before the episode you want recorded.
 - **Full Quality** (menu, off by default): Netflix 26.7.0 can reject its higher-VMAF
   streams, 1080p included, on a phone. With the switch on, a rejected stream is let through
   if its height passes the filter's screen rule. Close and reopen Netflix after changing it,

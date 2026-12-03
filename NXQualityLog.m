@@ -1,4 +1,5 @@
 #import "NXQualityLog.h"
+#import "NXHook.h"
 #import "NXLog.h"
 #import <CoreMedia/CoreMedia.h>
 #import <UIKit/UIKit.h>
@@ -144,37 +145,6 @@ static void NXNoteStream(id filter, id stream, id manifest, BOOL allowed, BOOL l
     }
 }
 
-// Both hooked methods take (id, SEL, id, id) or (id, SEL, id); the original is captured per class.
-static BOOL NXSwap(Class cls, SEL sel, const char* signature, IMP (^make)(IMP original)) {
-    unsigned int count = 0;
-    Method* methods = class_copyMethodList(cls, &count);
-    Method own = NULL;
-    for (unsigned int i = 0; i < count; i++) {
-        if (method_getName(methods[i]) == sel) {
-            own = methods[i];
-        }
-    }
-    free(methods);
-    if (!own) {
-        return NO;
-    }
-    // Compare the encoding with its stack offsets removed.
-    char found[32] = { 0 };
-    size_t n = 0;
-    for (const char* p = method_getTypeEncoding(own); p && *p && n < sizeof(found) - 1; p++) {
-        if (*p < '0' || *p > '9') {
-            found[n++] = *p;
-        }
-    }
-    if (strcmp(found, signature) != 0) {
-        NXLog(@"quality: %@ %@ has signature %s, expected %s; not hooked", NSStringFromClass(cls), NSStringFromSelector(sel),
-              found, signature);
-        return NO;
-    }
-    method_setImplementation(own, make(method_getImplementation(own)));
-    return YES;
-}
-
 static BOOL NXHookFilter(NSString* name) {
     Class cls = NSClassFromString(name);
     if (!cls) {
@@ -182,7 +152,7 @@ static BOOL NXHookFilter(NSString* name) {
     }
     SEL allowedSel = NSSelectorFromString(@"isVideoStreamAllowed:forFilteredManifest:");
     __block BOOL called = NO;  // the first call is logged: proof the hook is reached
-    BOOL streams = NXSwap(cls, allowedSel, "B@:@@", ^IMP(IMP original) {
+    BOOL streams = NXSwapMethod(cls, allowedSel, "B@:@@", ^IMP(IMP original) {
         return imp_implementationWithBlock(^BOOL(id self_, id stream, id manifest) {
             if (!called) {
                 called = YES;
@@ -198,7 +168,7 @@ static BOOL NXHookFilter(NSString* name) {
         });
     });
     SEL capSel = NSSelectorFromString(@"videoBitrateCapForFilteredManifest:");
-    BOOL cap = NXSwap(cls, capSel, "Q@:@", ^IMP(IMP original) {
+    BOOL cap = NXSwapMethod(cls, capSel, "Q@:@", ^IMP(IMP original) {
         return imp_implementationWithBlock(^unsigned long long(id self_, id manifest) {
             unsigned long long value = ((unsigned long long (*)(id, SEL, id))original)(self_, capSel, manifest);
             NXBeginManifest(manifest);

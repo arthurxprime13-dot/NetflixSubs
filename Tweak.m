@@ -36,6 +36,7 @@
 #import "NXMenu.h"
 #import "NXSync.h"
 #import "NXFrameRate.h"
+#import "NXTimingProbe.h"
 
 static const NSTimeInterval kScanInterval = 0.5;
 static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole screen
@@ -375,6 +376,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     [self placeMenuButton];
     [self checkLength];
     NXQualityLogItem(self.player.currentItem);
+    NXTimingProbeItem(self.player.currentItem, _show, _episode);
     if (_matchOutput && self.player.currentItem != _matchItem) {
         [self finishMatch:@"the episode changed"];
     }
@@ -2899,7 +2901,11 @@ static NSString* NXFourCC(FourCharCode code) {
 }
 
 - (void)shareLog {
-    UIActivityViewController* share = [[UIActivityViewController alloc] initWithActivityItems:@[ NXLogURL() ]
+    NSMutableArray<NSURL*>* files = [NSMutableArray arrayWithObject:NXLogURL()];
+    if ([NSFileManager.defaultManager fileExistsAtPath:NXTimingURL().path]) {
+        [files addObject:NXTimingURL()];
+    }
+    UIActivityViewController* share = [[UIActivityViewController alloc] initWithActivityItems:files
                                                                          applicationActivities:nil];
     UIViewController* host = [self topController];
     share.popoverPresentationController.sourceView = host.view;
@@ -2918,6 +2924,7 @@ __attribute__((constructor)) static void NXInit(void) {
               [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
         NXNativeRowInstall(NXRowHost);
         NXQualityLogInstall();
+        NXTimingProbeInstall();
         dispatch_async(dispatch_get_main_queue(), ^{
             [NXController.shared start];
         });

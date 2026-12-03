@@ -10,7 +10,7 @@ LIBRARY_NAME = NXSubs
 
 LIBASS_PREFIX ?= $(CURDIR)/libass-ios
 
-NXSubs_FILES = Tweak.m NXSubtitles.m NXHUD.m NXLog.m NXMenu.m NXSync.m NXNativeRow.m NXQualityLog.m
+NXSubs_FILES = Tweak.m NXSubtitles.m NXHUD.m NXLog.m NXMenu.m NXSync.m NXNativeRow.m NXQualityLog.m NXHook.m NXTimingProbe.m
 NXSubs_FRAMEWORKS = Foundation UIKit QuartzCore AVFoundation MediaPlayer UniformTypeIdentifiers CoreText CoreGraphics CoreMedia CoreFoundation
 NXSubs_CFLAGS = -fobjc-arc -Wno-error -I$(LIBASS_PREFIX)/include
 NXSubs_LDFLAGS = -Wl,-install_name,@rpath/NXSubs.dylib -L$(LIBASS_PREFIX)/lib \
