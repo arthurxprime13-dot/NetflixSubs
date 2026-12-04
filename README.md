@@ -87,7 +87,6 @@ Liquid Glass as the menu.
 | Swipe up / down, left 30 % | Brightness (tick every 1 %); Netflix's own brightness pop-up is hidden meanwhile |
 | Tap and hold | 2× speed while held |
 | Two-finger tap | Play / pause (haptic only) |
-| Two-finger swipe left / right | Subtitle delay (0.1 s per 10 pt; + shows lines later) |
 
 Netflix keeps its own taps, buttons, timeline and double-tap skip. While its controls
 show, a swipe or hold that starts on the timeline's row or below it is Netflix's (the
@@ -99,7 +98,7 @@ edge. Only a full-screen player is used, so the Home screen's trailers are left 
 The debug log notes the app going inactive or to the background, memory warnings, each
 new playing item and the memory in use once a minute, to narrow down an app that dies.
 
-- The delay is remembered per file, and a new file starts from the last delay used
+- The delay is set in the Fansub menu (no gesture changes it). It is remembered per file, and a new file starts from the last delay used
   (a release is usually off by the same amount on every episode).
 - A manually loaded file stays loaded after Netflix restarts; with a folder set, the
   episode's file is loaded again instead.

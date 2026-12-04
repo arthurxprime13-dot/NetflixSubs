@@ -15,7 +15,6 @@
 //        swipe up / down, left 30 %    brightness
 //        tap and hold                  2x speed while held
 //        two-finger tap                play / pause
-//        two-finger swipe left / right subtitle delay
 //    - with haptics for all of the above.
 //  Taps, Netflix's buttons and its timeline are left to Netflix; once one of these
 //  gestures starts, Netflix's own taps wait for it, so its controls stay hidden.
@@ -282,7 +281,6 @@ static NSString* NXMemory(void) {
     double _panStart;
     double _panTarget;
     long _panBucket;
-    double _delayStart;
     CFTimeInterval _lastPreview;
     float _rateBeforeHold;
     int _misses;
@@ -1621,11 +1619,7 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     UITapGestureRecognizer* twoTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(twoFingerTapped:)];
     twoTap.numberOfTouchesRequired = 2;
 
-    UIPanGestureRecognizer* twoPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(twoFingerPanned:)];
-    twoPan.minimumNumberOfTouches = 2;
-    twoPan.maximumNumberOfTouches = 2;
-
-    _gestures = @[ pan, hold, twoTap, twoPan ];
+    _gestures = @[ pan, hold, twoTap ];
     _exclusive = @[ pan, hold ];
     for (UIGestureRecognizer* g in _gestures) {
         g.delegate = self;
@@ -1937,41 +1931,6 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
         [player pause];
     } else {
         [player play];
-    }
-}
-
-- (void)twoFingerPanned:(UIPanGestureRecognizer*)pan {
-    if (![self trackOn]) {
-        return;
-    }
-    switch (pan.state) {
-        case UIGestureRecognizerStateBegan:
-            _delayStart = _delay;
-            break;
-        case UIGestureRecognizerStateChanged: {
-            // 10 points = 0.1 s; positive delay shows lines later. A tick per 0.1 s,
-            // a bump when crossing back to 0 (in sync with the file).
-            double x = [pan translationInView:pan.view].x;
-            double delay = round((_delayStart + x / 100.0) * 10) / 10;
-            if (delay != _delay) {
-                if (delay == 0 || (delay > 0) != (_delay > 0)) {
-                    [NXHaptics bump];
-                } else {
-                    [NXHaptics tick];
-                }
-                _delay = delay;
-            }
-            [self showDelayHUD:YES];
-            break;
-        }
-        case UIGestureRecognizerStateEnded:
-        case UIGestureRecognizerStateCancelled:
-            [self saveDelay];
-            [self refreshPanel];
-            [_hud hideSoon];
-            break;
-        default:
-            break;
     }
 }
 
