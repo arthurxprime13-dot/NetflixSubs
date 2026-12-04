@@ -8,7 +8,8 @@ from the device; a passing GitHub build is not a test result.
 ## To test next: fansub in picture in picture (experimental)
 
 2026-12-05. Reported: the fansub track did not show in picture in picture (builds up
-to `3aa6e24`). The fix relies on a private iOS window, so it may not work on this iOS.
+to `3aa6e24`). Test with build `8d1c178` (it also has everything below). The fix relies on a
+private iOS window, so it may not work on this iOS.
 
 | # | Test | Status | Notes |
 | --- | --- | --- | --- |
@@ -16,6 +17,7 @@ to `3aa6e24`). The fix relies on a private iOS window, so it may not work on thi
 | P2 | The lines stay in time while floating, also after pause, resume and skip | ⏳ | |
 | P3 | Netflix's own subtitles do not show at the same time | ⏳ | |
 | P4 | Back in the app the fansub is over the full-screen player again | ⏳ | |
+| P5 | Making the floating window larger or smaller resizes the subtitles with the picture, as in Outplayer | ⏳ | |
 
 ## To test next: brightness bar removed
 
