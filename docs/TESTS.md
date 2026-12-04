@@ -1,0 +1,64 @@
+# NXSubs device tests
+
+Netflix 26.7.0, sideloaded on iPhone. A result is recorded only when it was reported
+from the device; a passing GitHub build is not a test result.
+
+**Status:** ✅ passed · ❌ failed · ⏳ not reported yet
+
+## To test next: fansub in picture in picture (experimental)
+
+2026-12-05. Reported: the fansub track did not show in picture in picture (builds up
+to `3aa6e24`). The fix relies on a private iOS window, so it may not work on this iOS.
+
+| # | Test | Status | Notes |
+| --- | --- | --- | --- |
+| P1 | Fansub on, start picture in picture (button and by going Home): the fansub shows in the floating window | ⏳ | |
+| P2 | The lines stay in time while floating, also after pause, resume and skip | ⏳ | |
+| P3 | Netflix's own subtitles do not show at the same time | ⏳ | |
+| P4 | Back in the app the fansub is over the full-screen player again | ⏳ | |
+
+## To test next: brightness bar removed
+
+Build `3aa6e24`, 2026-12-05.
+
+| # | Test | Status | Notes |
+| --- | --- | --- | --- |
+| B1 | Show Netflix's controls: no brightness bar anywhere | ⏳ | |
+| B2 | Pinch with a finger where the bar used to be: nothing appears, brightness stays | ⏳ | |
+| B3 | Swipe up / down in the left 30 %: brightness changes, only the tweak's HUD shows | ⏳ | |
+| B4 | Netflix's other controls and double-tap skip still work, including where the bar was | ⏳ | |
+
+## 2026-12-05: zoom and side buttons
+
+Build `967c4c0`. Reported as passed "from what I could tell".
+
+| # | Test | Status | Notes |
+| --- | --- | --- | --- |
+| 1 | Pinch in and out; Netflix's own zoom does not also react | ✅ | Found during the test: Netflix's brightness bar showed up while pinching and could be adjusted. Removed in `3aa6e24` (B1–B4). |
+| 2 | Zoom with a fansub on, in a scene with signs | ✅ | |
+| 3 | Side buttons show iOS's volume pill during an episode; a volume swipe shows no stray pill | ✅ | |
+| 4 | Next Episode while zoomed | ✅ | Also exercises the episode-change crash fix (`570de0d`). |
+
+## Not reported yet
+
+| Area | Test | Since build | Status |
+| --- | --- | --- | --- |
+| Zoom | Two-finger swipe moves a picture larger than the screen | `967c4c0` | ⏳ |
+| Zoom | Letting go near Fit in Safe Area, Fit and Fill Screen snaps, with haptics | `967c4c0` | ⏳ |
+| Crash | End of an episode rolling into the next, and resuming near the end | `570de0d` | ⏳ |
+| Gestures | Outplayer's zones: left 30 % brightness, right 30 % volume, middle nothing | `657700e` | ⏳ |
+| Gestures | A swipe or hold on the timeline's row is left to Netflix | `657700e` | ⏳ |
+| HUD | Centred along the top edge | `657700e` | ⏳ |
+| Gestures | No two-finger swipe changes the subtitle delay any more | `dcd49c3` | ⏳ |
+| Retiming | Retimed Dragon Maid E03 and E04 match Netflix | files in `retimed/` | ⏳ |
+
+## Known, not fixed
+
+- The frame-rate meter can settle on 25.000 fps when it measures 24.5–24.6.
+
+## If something fails
+
+Send the debug log (**Share Debug Log** in the Fansub menu); for a crash, also the
+`Argo-….ips` file from Settings → Privacy & Security → Analytics & Improvements →
+Analytics Data. Useful log lines start with `zoom:`, `volume:`, `brightness bar:`,
+`timeline:`, `pip:` and `playing item is now`.

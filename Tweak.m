@@ -33,6 +33,7 @@
 #import <os/proc.h>
 #import "NXGestureZones.h"
 #import "NXHook.h"
+#import "NXPiP.h"
 #import "NXZoom.h"
 #import "NXSubtitles.h"
 #import "NXHUD.h"
@@ -216,6 +217,13 @@ static NSString* NXMemory(void) {
     UIPinchGestureRecognizer* _pinch;     // zoom
     UIPanGestureRecognizer* _drag;        // two fingers: moves a zoomed picture
     NXZoom* _zoom;
+    NSTimer* _pipWatch;                   // looks for picture in picture, in the background too
+    NSTimer* _pipTimer;                   // draws into the floating window while it runs
+    __weak AVPictureInPictureController* _pipController;
+    __weak UIWindow* _pipWindow;          // iOS's window for the floating picture
+    __weak AVPlayerItem* _pipItem;        // the item the fansub is for
+    CALayer* _pipLayer;
+    unsigned long _pipFrames;
     int _zoomReach;                       // the zoom level last within the pinch's reach
     MPVolumeView* _volumeView;
 
@@ -336,6 +344,9 @@ static NSString* NXMemory(void) {
     [center addObserver:self selector:@selector(logAppState:) name:UIApplicationWillTerminateNotification object:nil];
     [center addObserver:self selector:@selector(logAppState:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     [self becameActive];
+    _pipWatch = [NSTimer timerWithTimeInterval:kScanInterval target:self selector:@selector(watchPiP) userInfo:nil
+                                       repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:_pipWatch forMode:NSRunLoopCommonModes];
 }
 
 - (void)logAppState:(NSNotification*)note {
@@ -386,6 +397,11 @@ static NSString* NXMemory(void) {
     }
     if (_menuWindow) {
         [windows removeObject:_menuWindow];
+    }
+    for (UIWindow* window in windows.copy) {
+        if (NXPiPIsHostedWindow(window)) {
+            [windows removeObject:window];  // the floating picture is not a player to attach to
+        }
     }
     return windows;
 }
@@ -570,9 +586,11 @@ static NSString* NXMemory(void) {
         [self finishMatch:@"the player closed"];
     }
     [_stats removeFromSuperview];
-    _legibleItem = nil;
-    _legibleBefore = nil;
-    _legibleCleared = NO;
+    if (!_pipTimer) {  // (picture in picture still needs Netflix's subtitles off)
+        _legibleItem = nil;
+        _legibleBefore = nil;
+        _legibleCleared = NO;
+    }
     [_displayLink invalidate];
     _displayLink = nil;
     [_zoom detach];
@@ -882,7 +900,10 @@ static UIView* NXControllerViewHolding(UIView* view) {
 // as a backup. Checked every few frames: a new episode is a new item, and Netflix
 // may pick a subtitle again by itself.
 - (void)applyNetflixSubtitleSelection {
-    AVPlayerItem* item = self.player.currentItem;
+    [self applyNetflixSubtitleSelectionTo:self.player.currentItem];
+}
+
+- (void)applyNetflixSubtitleSelectionTo:(AVPlayerItem*)item {
     if (!item || _matchOutput) {  // a timing match is listening to Netflix's subtitles
         return;
     }
@@ -1149,6 +1170,10 @@ static UIView* NXControllerViewHolding(UIView* view) {
     __weak NXController* weakSelf = self;
     subtitles.onFrameReady = ^{
         NXController* me = weakSelf;
+        if (me && me->_pipTimer) {
+            [me drawPiP];
+            return;
+        }
         AVPlayerLayer* playerLayer = me ? me->_playerLayer : nil;
         UIView* host = me ? me->_host : nil;
         if (!playerLayer || !host || !me->_subtitleLayer) {
@@ -1196,7 +1221,8 @@ static UIView* NXControllerViewHolding(UIView* view) {
     [self keepSubtitleLayerOn:host.layer];
     // (A player layer Netflix has taken out has no place on screen; the next scan
     // finds the one that replaced it.)
-    if (![self trackOn] || !playerLayer.superlayer) {
+    // (In picture in picture the subtitles are in the floating window instead.)
+    if (_pipTimer || ![self trackOn] || !playerLayer.superlayer) {
         _waitSince = 0;
         if (_subtitleLayer.contents) {
             _subtitleLayer.contents = nil;
@@ -1264,6 +1290,108 @@ static UIView* NXControllerViewHolding(UIView* view) {
         [_subtitles prepareImageAt:(now + frameLength) * _rate - _delay pixels:pixels picture:picture];
     }
     [self reportDrawing];
+}
+
+#pragma mark - Picture in picture
+
+- (void)watchPiP {
+    AVPictureInPictureController* active = NXPiPActive();
+    if (!active) {
+        if (_pipTimer) {
+            [self stopPiP];
+        }
+        return;
+    }
+    _pipController = active;
+    if (!_pipTimer) {
+        [self startPiP:active];
+    } else if (!_pipWindow) {
+        _pipWindow = NXPiPWindow();
+        if (_pipWindow) {
+            NXLog(@"pip: floating window found late; %@", NXPiPDescribe(active));
+        }
+    }
+}
+
+- (void)startPiP:(AVPictureInPictureController*)controller {
+    _pipWindow = NXPiPWindow();
+    _pipItem = (controller.playerLayer.player ?: self.player).currentItem;
+    _pipFrames = 0;
+    _pipLayer = [CALayer layer];
+    _pipLayer.contentsGravity = kCAGravityResize;
+    _pipLayer.zPosition = 1000;
+    _pipTimer = [NSTimer timerWithTimeInterval:1.0 / 60 target:self selector:@selector(drawPiP) userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:_pipTimer forMode:NSRunLoopCommonModes];
+    _subtitleLayer.contents = nil;
+    NXLog(@"pip: on, floating window %@, fansub %@, item %p; %@", _pipWindow ? @"found" : @"NOT found",
+          [self trackOn] ? @"on" : @"off", _pipItem, NXPiPDescribe(controller));
+}
+
+- (void)stopPiP {
+    [_pipTimer invalidate];
+    _pipTimer = nil;
+    [_pipLayer removeFromSuperlayer];
+    _pipLayer = nil;
+    _pipWindow = nil;
+    _waitSince = 0;
+    NXLog(@"pip: off after %lu refreshes", _pipFrames);
+}
+
+// The fansub for the frame now playing, over the picture in iOS's floating window.
+// Timers, not the display link: the app is usually in the background here.
+- (void)drawPiP {
+    AVPlayer* player = _pipController.playerLayer.player ?: self.player;
+    UIWindow* window = _pipWindow;
+    AVPlayerItem* item = player.currentItem;
+    if (!_pipLayer || !window || !item) {
+        return;
+    }
+    if (_pipFrames++ % 30 == 0) {
+        [self applyNetflixSubtitleSelectionTo:item];
+        if (_pipFrames == 301) {
+            NXLog(@"pip: still drawing after 5 s, at %.1f s, layer %@ in a window of %@", CMTimeGetSeconds(player.currentTime),
+                  NSStringFromCGRect(_pipLayer.frame), NSStringFromCGRect(window.bounds));
+        }
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (_pipLayer.superlayer != window.layer) {
+        [window.layer addSublayer:_pipLayer];
+    }
+    // Another episode started in the floating window: its title cannot be read from
+    // there, so the last episode's lines are not shown over it.
+    if (![self trackOn] || (_pipItem && item != _pipItem)) {
+        _pipLayer.contents = nil;
+    } else {
+        CGSize picture = item.presentationSize;
+        CGRect frame = window.layer.bounds;
+        if (picture.width > 0 && picture.height > 0) {
+            frame = AVMakeRectWithAspectRatioInsideRect(picture, frame);
+            _subtitles.videoSize = picture;
+        }
+        _pipLayer.frame = frame;
+        double now = CMTimeGetSeconds(player.currentTime);
+        if (isfinite(now)) {
+            double frameLength = _frameCached > 0 ? _frameCached : 1001.0 / 24000;
+            now = NXFrameShowingAt(now, frameLength, isnan(_gridPhase) ? 0 : _gridPhase) + frameLength * 0.05;
+            CGFloat scale = MIN(UIScreen.mainScreen.scale, kMaxRenderScale);
+            CGSize pixels = CGSizeMake(floor(frame.size.width * scale), floor(frame.size.height * scale));
+            CGRect whole = CGRectMake(0, 0, pixels.width, pixels.height);
+            BOOL ready = NO;
+            CGImageRef image = [_subtitles copyImageAt:now * _rate - _delay pixels:pixels picture:whole ready:&ready];
+            if (ready && _pipLayer.contents != (__bridge id)image) {
+                _pipLayer.contents = (__bridge id)image;
+            }
+            if (image) {
+                CGImageRelease(image);
+            }
+            if (player.rate > 0) {
+                [_subtitles prepareImageAt:(now + frameLength) * _rate - _delay pixels:pixels picture:whole];
+            }
+        }
+    }
+    [CATransaction commit];
+    [CATransaction flush];  // a background app's changes are not otherwise sent promptly
 }
 
 #pragma mark - Loading subtitles
@@ -3140,6 +3268,7 @@ __attribute__((constructor)) static void NXInit(void) {
         NXQualityLogInstall();
         NXTimingProbeInstall();
         NXRemoveBrightnessBar();
+        NXPiPInstall();
         dispatch_async(dispatch_get_main_queue(), ^{
             [NXController.shared start];
         });

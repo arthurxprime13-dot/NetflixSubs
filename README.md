@@ -108,6 +108,12 @@ only around a swipe, and any invisible one of Netflix's is hidden while the play
 Netflix's own brightness bar is removed (the left swipe replaces it): its view
 (`NFUISystemBrightnessViewRefresh`) is given an empty mask and takes no touches.
 
+**Picture in picture** (experimental, not yet confirmed on a device): iOS's floating
+window shows the video only, so while it runs the fansub is drawn into the window iOS
+keeps for it inside the app (`PGHostedWindow`, a private class). If another episode
+starts while floating, no fansub is shown until it is opened in the app again. Log
+lines start with `pip:`.
+
 Netflix keeps its own taps, buttons, timeline and double-tap skip. While its controls
 show, a swipe or hold that starts on the timeline's row or below it is Netflix's (the
 row is found by the "Remaining Time" text it exposes, so this needs Netflix in
@@ -154,8 +160,9 @@ A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
 
 ## How it works
 
-- `Tweak.m` hooks two methods of one Netflix view, the brightness bar it removes.
-  Otherwise it only looks at Netflix's views and uses public UIKit / AVFoundation calls.
+- `Tweak.m` hooks two methods of one Netflix view, the brightness bar it removes, and
+  `NXPiP.m` notes picture in picture controllers as they are given a delegate. Otherwise
+  the tweak only looks at Netflix's views and uses public UIKit / AVFoundation calls.
 - Twice a second the tweak looks through the app's windows for a visible `AVPlayerLayer`
   (Netflix plays through AVFoundation). While one is on screen it adds a subtitle layer over
   the video rectangle (`videoRect`), an HUD and gesture recognizers on the window that run
