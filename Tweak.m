@@ -15,7 +15,7 @@
 //        swipe up / down, left 30 %    brightness
 //        tap and hold                  2x speed while held
 //        two-finger tap                play / pause
-//    - with haptics for all of the above.
+//    - with haptics for all of the above. The side buttons keep iOS's volume pill.
 //  Taps, Netflix's buttons and its timeline are left to Netflix; once one of these
 //  gestures starts, Netflix's own taps wait for it, so its controls stay hidden.
 
@@ -45,6 +45,8 @@ static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole
 static const NSTimeInterval kPreviewInterval = 0.15;
 static const CGFloat kMaxRenderScale = 2;
 static const NSTimeInterval kMemoryInterval = 60;  // how often memory is logged while a player shows
+static const NSTimeInterval kVolumeViewTouch = 4;    // the volume view's stay after a touch in the volume zone
+static const NSTimeInterval kVolumeViewAfter = 1.5;  // and after a volume swipe
 
 static NSString* const kDelaysKey = @"NXSubsDelays";          // { subtitle file name : seconds }
 static NSString* const kLastDelayKey = @"NXSubsLastDelay";    // starting delay for new files
@@ -254,6 +256,8 @@ static NSString* NXMemory(void) {
     __weak UIView* _hiddenControls;       // Netflix's controls layer, hidden while the menu is open
     __weak UIView* _hiddenBrightness;     // Netflix's brightness slider, hidden while we swipe it
     NSUInteger _brightnessSwipes;
+    NSUInteger _volumeBorrows;            // see borrowVolumeViewFor:
+    NSHashTable<UIView*>* _netflixVolumeViews;  // Netflix's, hidden while the player shows
     __weak UIView* _panelRoot;            // Netflix's Audio & Subtitles view holding it
     CGRect _subtitlesHeading;             // Netflix's "Subtitles" heading, in _panelRoot
     NSString* _lastScreenLog;             // what was last logged about Netflix's screens
@@ -307,6 +311,7 @@ static NSString* NXMemory(void) {
         _subtitles = [NXSubtitles new];
         [self watchFrames:_subtitles];
         _netflixSubtitleLayers = [NSHashTable weakObjectsHashTable];
+        _netflixVolumeViews = [NSHashTable weakObjectsHashTable];
         _shifted = [NSHashTable weakObjectsHashTable];
         _rate = 1;
         _gridPhase = NAN;
@@ -422,6 +427,7 @@ static NSString* NXMemory(void) {
         return;
     }
     [self findNetflixSubtitleLayers];
+    [self releaseNetflixVolumeViews];
     [self placeMenuButton];
     [self checkLength];
     [self noteItem];
@@ -521,11 +527,10 @@ static NSString* NXMemory(void) {
         [_hud.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
     ]];
 
-    // An off-screen volume view: lets the tweak set the system volume and keeps
-    // iOS's own volume popup away while the player is showing.
+    // An off-screen volume view, to set the system volume from a swipe. It joins the
+    // window only around a swipe (borrowVolumeViewFor:).
     _volumeView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-2000, -2000, 10, 10)];
     _volumeView.alpha = 0.01;
-    [window addSubview:_volumeView];
 
     [self installGesturesOn:window];
 
@@ -569,6 +574,10 @@ static NSString* NXMemory(void) {
     _hud = nil;
     [_volumeView removeFromSuperview];
     _volumeView = nil;
+    for (UIView* v in _netflixVolumeViews.allObjects) {
+        v.hidden = NO;
+    }
+    [_netflixVolumeViews removeAllObjects];
     for (UIGestureRecognizer* g in _gestures) {
         [g.view removeGestureRecognizer:g];
     }
@@ -1671,6 +1680,10 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
         }
         if ([gesture isKindOfClass:UIPanGestureRecognizer.class]) {
             _touchX = [touch locationInView:gesture.view].x;
+            // In place before a swipe's first change, or iOS shows its pill for it.
+            if (nxz_vertical(_touchX, gesture.view.bounds.size.width) == NXZoneVolume) {
+                [self borrowVolumeViewFor:kVolumeViewTouch];
+            }
         }
     }
     return YES;
@@ -1756,6 +1769,7 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
             } else if (fabs(v.y) > fabs(v.x) && zone == NXZoneVolume) {
                 _pan = NXPanVolume;
                 _panStart = AVAudioSession.sharedInstance.outputVolume;
+                [self borrowVolumeViewFor:kVolumeViewAfter];
             } else if (fabs(v.y) > fabs(v.x) && zone == NXZoneBrightness) {
                 _pan = NXPanBrightness;
                 _panStart = UIScreen.mainScreen.brightness;
@@ -1779,6 +1793,9 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
             }
             if (_pan == NXPanBrightness) {
                 [self showNetflixBrightnessSoon];
+            }
+            if (_pan == NXPanVolume) {
+                [self borrowVolumeViewFor:kVolumeViewAfter];
             }
             _pan = NXPanNone;
             break;
@@ -1896,6 +1913,47 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
             self->_hiddenBrightness = nil;
         }
     });
+}
+
+// While a volume view is in the window iOS shows no volume pill. Ours is there only
+// around a volume swipe, so the side buttons get the pill and a swipe shows just our
+// HUD. Each call restarts the wait; it never leaves in the middle of a swipe.
+- (void)borrowVolumeViewFor:(NSTimeInterval)seconds {
+    UIWindow* window = _host.window;
+    if (!_volumeView || !window) {
+        return;
+    }
+    if (_volumeView.superview != window) {
+        [window addSubview:_volumeView];
+    }
+    NSUInteger borrow = ++_volumeBorrows;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (borrow == self->_volumeBorrows && self->_pan != NXPanVolume) {
+            [self->_volumeView removeFromSuperview];
+        }
+    });
+}
+
+// Netflix keeps invisible volume views of its own in places (its PlayerControls make
+// one at alpha 0.01), with the same effect on the pill. Any found while the player
+// shows is hidden, and given back when the player closes.
+- (void)releaseNetflixVolumeViews {
+    for (UIWindow* window in [self windows]) {
+        NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:window];
+        NSUInteger visited = 0;
+        while (stack.count && visited++ < 6000) {
+            UIView* v = stack.lastObject;
+            [stack removeLastObject];
+            if (![v isKindOfClass:MPVolumeView.class]) {
+                [stack addObjectsFromArray:v.subviews];
+            } else if (v != _volumeView && !v.hidden && v.alpha < 0.05) {
+                v.hidden = YES;
+                [_netflixVolumeViews addObject:v];
+                NXLog(@"volume: hid Netflix's invisible volume view (%@ in %@)", NSStringFromClass(v.class),
+                      NSStringFromClass(v.superview.class));
+            }
+        }
+    }
 }
 
 - (void)setSystemVolume:(float)volume {

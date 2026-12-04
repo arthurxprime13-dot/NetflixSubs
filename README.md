@@ -88,6 +88,11 @@ Liquid Glass as the menu.
 | Tap and hold | 2× speed while held |
 | Two-finger tap | Play / pause (haptic only) |
 
+The side buttons bring up iOS's own volume pill; a volume swipe shows only the swipe
+HUD. A volume view in the window is what keeps the pill away, so the tweak's is there
+only around a swipe, and any invisible one of Netflix's is hidden while the player shows
+(the log says `volume: hid Netflix's invisible volume view` if one was found).
+
 Netflix keeps its own taps, buttons, timeline and double-tap skip. While its controls
 show, a swipe or hold that starts on the timeline's row or below it is Netflix's (the
 row is found by the "Remaining Time" text it exposes, so this needs Netflix in
@@ -140,7 +145,8 @@ A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
   (Netflix plays through AVFoundation). While one is on screen it adds a subtitle layer over
   the video rectangle (`videoRect`), an HUD and gesture recognizers on the window that run
   alongside Netflix's (`cancelsTouchesInView = NO`, never on Netflix's controls). Seeking
-  and speed go through the `AVPlayer`; volume through an off-screen `MPVolumeView`.
+  and speed go through the `AVPlayer`; volume through an off-screen `MPVolumeView`, in
+  the window only around a volume swipe.
 - The subtitles are a bare `CALayer`, never a view. Netflix 26.7.0's
   `NFUIPlaylistPlayerView2` replaces all of its layer's sublayers when it shows, hides or
   removes a player, and the tweak's view inside it is what the app crashed on (crash
