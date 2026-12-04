@@ -3,6 +3,7 @@
 #import "NXPiP.h"
 #import "NXHook.h"
 #import "NXLog.h"
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 static NSHashTable<AVPictureInPictureController*>* gControllers;
@@ -43,12 +44,28 @@ BOOL NXPiPIsHostedWindow(UIWindow* window) {
     return [NSStringFromClass(window.class) containsString:@"PGHosted"];
 }
 
-// Every window the app can see, with or without a scene.
+// Every window, iOS's own ones included (a private list: the app's usual lists leave
+// those out). Empty if this iOS has no such list.
+static NSArray<UIWindow*>* NXInternalWindows(void) {
+    SEL every = NSSelectorFromString(@"allWindowsIncludingInternalWindows:onlyVisibleWindows:");
+    NSMethodSignature* signature = [UIWindow respondsToSelector:every] ? [UIWindow methodSignatureForSelector:every] : nil;
+    if (signature.numberOfArguments != 4 || signature.methodReturnType[0] != '@') {
+        return @[];
+    }
+    id windows = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(UIWindow.class, every, YES, NO);
+    return [windows isKindOfClass:NSArray.class] ? windows : @[];
+}
+
+// Every window there is to be found, with or without a scene.
 static NSArray<UIWindow*>* NXAllWindows(void) {
-    NSMutableArray<UIWindow*>* windows = [NSMutableArray array];
+    NSMutableArray<UIWindow*>* windows = [NSMutableArray arrayWithArray:NXInternalWindows()];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [windows addObjectsFromArray:UIApplication.sharedApplication.windows];
+    for (UIWindow* window in UIApplication.sharedApplication.windows) {
+        if (![windows containsObject:window]) {
+            [windows addObject:window];
+        }
+    }
 #pragma clang diagnostic pop
     for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
         if ([scene isKindOfClass:UIWindowScene.class]) {
@@ -74,15 +91,30 @@ UIWindow* NXPiPWindow(void) {
 NSString* NXPiPDescribe(AVPictureInPictureController* controller) {
     NSMutableArray<NSString*>* parts = [NSMutableArray array];
     for (UIWindow* window in NXAllWindows()) {
-        [parts addObject:[NSString stringWithFormat:@"%@ %@%@ level %.0f, %lu layers", NSStringFromClass(window.class),
+        // (What it holds, in case iOS's floating window goes by another name.)
+        NSMutableArray<NSString*>* holds = [NSMutableArray array];
+        if (window.rootViewController) {
+            [holds addObject:NSStringFromClass(window.rootViewController.class)];
+        }
+        for (UIView* view in window.subviews) {
+            if (holds.count >= 5) {
+                break;
+            }
+            [holds addObject:NSStringFromClass(view.class)];
+        }
+        [parts addObject:[NSString stringWithFormat:@"%@ %@%@ level %.0f, %lu layers (%@)", NSStringFromClass(window.class),
                                                     NSStringFromCGRect(window.frame), window.hidden ? @" hidden" : @"",
-                                                    window.windowLevel, (unsigned long)window.layer.sublayers.count]];
+                                                    window.windowLevel, (unsigned long)window.layer.sublayers.count,
+                                                    [holds componentsJoinedByString:@", "]]];
     }
     NSMutableArray<NSString*>* chain = [NSMutableArray array];
     for (CALayer* layer = controller.playerLayer; layer && chain.count < 8; layer = layer.superlayer) {
         id owner = layer.delegate;
         [chain addObject:NSStringFromClass([owner isKindOfClass:UIView.class] ? [owner class] : layer.class)];
     }
-    return [NSString stringWithFormat:@"windows: %@; player layer %@ in: %@", [parts componentsJoinedByString:@" | "],
+    return [NSString stringWithFormat:@"iOS %@, PGHostedWindow class %@, %lu in the internal list; windows: %@; player layer %@ in: %@",
+                                      UIDevice.currentDevice.systemVersion,
+                                      NSClassFromString(@"PGHostedWindow") ? @"exists" : @"missing",
+                                      (unsigned long)NXInternalWindows().count, [parts componentsJoinedByString:@" | "],
                                       NSStringFromCGRect(controller.playerLayer.frame), [chain componentsJoinedByString:@" < "]];
 }

@@ -224,6 +224,7 @@ static NSString* NXMemory(void) {
     __weak AVPlayerItem* _pipItem;        // the item the fansub is for
     CALayer* _pipLayer;
     unsigned long _pipFrames;
+    CFTimeInterval _pipLookAgainAt;       // when to log the windows once more, 0 once done
     int _zoomReach;                       // the zoom level last within the pinch's reach
     MPVolumeView* _volumeView;
 
@@ -1309,6 +1310,12 @@ static UIView* NXControllerViewHolding(UIView* view) {
         _pipWindow = NXPiPWindow();
         if (_pipWindow) {
             NXLog(@"pip: floating window found late; %@", NXPiPDescribe(active));
+        } else if (_pipLookAgainAt > 0 && CACurrentMediaTime() >= _pipLookAgainAt) {
+            // iOS may only make the window once the picture is floating.
+            _pipLookAgainAt = 0;
+            NXLog(@"pip: still no floating window, app %@; %@",
+                  UIApplication.sharedApplication.applicationState == UIApplicationStateBackground ? @"in the background" : @"in front",
+                  NXPiPDescribe(active));
         }
     }
 }
@@ -1317,6 +1324,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     _pipWindow = NXPiPWindow();
     _pipItem = (controller.playerLayer.player ?: self.player).currentItem;
     _pipFrames = 0;
+    _pipLookAgainAt = CACurrentMediaTime() + 3;
     _pipLayer = [CALayer layer];
     _pipLayer.contentsGravity = kCAGravityResize;
     _pipLayer.zPosition = 1000;

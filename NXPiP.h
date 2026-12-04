@@ -16,5 +16,5 @@ AVPictureInPictureController* NXPiPActive(void);
 BOOL NXPiPIsHostedWindow(UIWindow* window);
 // iOS's window for the floating picture, nil if there is none to be found.
 UIWindow* NXPiPWindow(void);
-// For the log: the app's windows and where the controller's player layer sits.
+// For the log: every window there is and where the controller's player layer sits.
 NSString* NXPiPDescribe(AVPictureInPictureController* controller);

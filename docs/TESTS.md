@@ -9,8 +9,9 @@ from the device; a passing GitHub build is not a test result.
 
 | File | Build |
 | --- | --- |
-| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_pip-test.ipa` | `8d1c178`: everything, picture in picture untested |
-| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_zoom.ipa` | `967c4c0`: zoom and side buttons passed |
+| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_pip-test2.ipa` | newest: second try at picture in picture, untested |
+| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_brightness.ipa` | `8d1c178`: brightness bar removal passed, picture in picture failed |
+| `Netflix_26.7.0_NXSubs_OLD_2026-12-05_zoom.ipa` | `967c4c0`: zoom and side buttons passed |
 
 Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
 `tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
@@ -18,9 +19,8 @@ need the patcher from their own commit).
 
 ## To test next: fansub in picture in picture (experimental)
 
-2026-12-05. Reported: the fansub track did not show in picture in picture (builds up
-to `3aa6e24`). Test with build `8d1c178` (it also has everything below). The fix relies on a
-private iOS window, so it may not work on this iOS.
+Second try, in the `pip-test2` build. The fix relies on a private iOS window; it may
+not exist on iOS 27. Whatever happens, send the debug log afterwards.
 
 | # | Test | Status | Notes |
 | --- | --- | --- | --- |
@@ -30,16 +30,25 @@ private iOS window, so it may not work on this iOS.
 | P4 | Back in the app the fansub is over the full-screen player again | ⏳ | |
 | P5 | Making the floating window larger or smaller resizes the subtitles with the picture, as in Outplayer | ⏳ | |
 
-## To test next: brightness bar removed
+## 2026-12-05: first try at picture in picture
 
-Build `3aa6e24`, 2026-12-05.
+Build `8d1c178`, iOS 27.0.1.
 
 | # | Test | Status | Notes |
 | --- | --- | --- | --- |
-| B1 | Show Netflix's controls: no brightness bar anywhere | ⏳ | |
-| B2 | Pinch with a finger where the bar used to be: nothing appears, brightness stays | ⏳ | |
-| B3 | Swipe up / down in the left 30 %: brightness changes, only the tweak's HUD shows | ⏳ | |
-| B4 | Netflix's other controls and double-tap skip still work, including where the bar was | ⏳ | |
+| P1 | Fansub on, start picture in picture: the fansub shows in the floating window | ❌ | No subtitles. The log says `floating window NOT found` three times; only the app's own two windows were listed. |
+| P2–P5 | Timing, no doubled subtitles, return to full screen, resizing | ⏳ | Could not be tested without subtitles. |
+
+## 2026-12-05: brightness bar removed
+
+Build `8d1c178`.
+
+| # | Test | Status | Notes |
+| --- | --- | --- | --- |
+| B1 | Show Netflix's controls: no brightness bar anywhere | ✅ | Reported "all good". |
+| B2 | Pinch with a finger where the bar used to be: nothing appears, brightness stays | ✅ | |
+| B3 | Swipe up / down in the left 30 %: brightness changes, only the tweak's HUD shows | ✅ | |
+| B4 | Netflix's other controls and double-tap skip still work, including where the bar was | ✅ | |
 
 ## 2026-12-05: zoom and side buttons
 
