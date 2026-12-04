@@ -13,9 +13,29 @@ static void NXAssLog(int level, const char* fmt, va_list args, void* data) {
     NXLog(@"libass: %s", line);
 }
 
+// A frame to render: its size in pixels, and how far the video picture reaches
+// beyond each side of it (libass margins; negative where the picture is cut off).
+typedef struct {
+    int w, h;
+    int left, top, right, bottom;
+} NXCanvas;
+
+static NXCanvas NXCanvasFor(CGSize pixels, CGRect picture) {
+    NXCanvas c = { (int)pixels.width, (int)pixels.height, 0, 0, 0, 0 };
+    c.left = (int)lround(CGRectGetMinX(picture));
+    c.top = (int)lround(CGRectGetMinY(picture));
+    c.right = c.w - (int)lround(CGRectGetMaxX(picture));
+    c.bottom = c.h - (int)lround(CGRectGetMaxY(picture));
+    return c;
+}
+
+static BOOL NXSameCanvas(NXCanvas a, NXCanvas b) {
+    return a.w == b.w && a.h == b.h && a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
 typedef struct {
     long long ms;
-    int w, h;
+    NXCanvas canvas;
     BOOL valid;
     CGImageRef image;  // NULL = nothing on screen at that time
     unsigned long age;
@@ -29,7 +49,7 @@ static void* kRenderQueueKey = &kRenderQueueKey;
     ASS_Renderer* _renderer;
     ASS_Track* _track;
     // Worker (render queue) only.
-    CGSize _framePixels;
+    NXCanvas _frame;
     CGImageRef _last;  // the worker's previous picture, reused when libass reports no change
     BOOL _lastValid;
     // Shared, under @synchronized(self).
@@ -37,7 +57,7 @@ static void* kRenderQueueKey = &kRenderQueueKey;
     BOOL _closed;
     BOOL _working, _wantNow, _wantNext;
     long long _nowMs, _nextMs;
-    int _wantW, _wantH;
+    NXCanvas _want;
     CGSize _wantStorage;
     NXFrameSlot _slots[6];
     unsigned long _age;
@@ -94,7 +114,7 @@ static void* kRenderQueueKey = &kRenderQueueKey;
     }
     _lastValid = NO;
     _name = nil;
-    _framePixels = CGSizeZero;
+    _frame = (NXCanvas){ 0 };
 }
 
 #pragma mark Loading
@@ -130,6 +150,9 @@ static void* kRenderQueueKey = &kRenderQueueKey;
         if (error) *error = @"libass could not start.";
         return NO;
     }
+    // With the picture cut off (zoomed past the screen), dialogue stays on the screen
+    // while signs stay with the picture, as in mpv.
+    ass_set_use_margins(_renderer, 1);
     // System fonts through Core Text, plus the fonts folder above.
     ass_set_fonts(_renderer, NULL, "Helvetica Neue", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
 
@@ -343,11 +366,13 @@ static void NXFreeBuffer(void* info, const void* data, size_t size) {
 }
 
 // Worker only. A retained picture of the frame (NULL when nothing shows).
-- (CGImageRef)renderFrameMs:(long long)ms width:(int)w height:(int)h storage:(CGSize)storage CF_RETURNS_RETAINED {
-    BOOL resized = !CGSizeEqualToSize(_framePixels, CGSizeMake(w, h));
+- (CGImageRef)renderFrameMs:(long long)ms canvas:(NXCanvas)canvas storage:(CGSize)storage CF_RETURNS_RETAINED {
+    int w = canvas.w, h = canvas.h;
+    BOOL resized = !NXSameCanvas(_frame, canvas);
     if (resized) {
-        _framePixels = CGSizeMake(w, h);
+        _frame = canvas;
         ass_set_frame_size(_renderer, w, h);
+        ass_set_margins(_renderer, canvas.top, canvas.bottom, canvas.left, canvas.right);
         if (storage.width > 0 && storage.height > 0) {
             ass_set_storage_size(_renderer, (int)storage.width, (int)storage.height);
         }
@@ -437,9 +462,9 @@ static void NXFreeBuffer(void* info, const void* data, size_t size) {
 }
 
 // Under @synchronized(self). The slot holding this frame, or -1.
-- (int)slotFor:(long long)ms width:(int)w height:(int)h {
+- (int)slotFor:(long long)ms canvas:(NXCanvas)canvas {
     for (int i = 0; i < kSlots; i++) {
-        if (_slots[i].valid && _slots[i].ms == ms && _slots[i].w == w && _slots[i].h == h) {
+        if (_slots[i].valid && _slots[i].ms == ms && NXSameCanvas(_slots[i].canvas, canvas)) {
             return i;
         }
     }
@@ -450,7 +475,7 @@ static void NXFreeBuffer(void* info, const void* data, size_t size) {
 - (void)drainRequests {
     while (YES) {
         long long ms;
-        int w, h;
+        NXCanvas canvas;
         CGSize storage;
         BOOL now;
         @synchronized(self) {
@@ -471,14 +496,13 @@ static void NXFreeBuffer(void* info, const void* data, size_t size) {
                 _working = NO;
                 return;
             }
-            w = _wantW;
-            h = _wantH;
+            canvas = _want;
             storage = _wantStorage;
-            if ([self slotFor:ms width:w height:h] >= 0) {
+            if ([self slotFor:ms canvas:canvas] >= 0) {
                 continue;  // already there
             }
         }
-        CGImageRef image = [self renderFrameMs:ms width:w height:h storage:storage];
+        CGImageRef image = [self renderFrameMs:ms canvas:canvas storage:storage];
         void (^ready)(void) = nil;
         @synchronized(self) {
             if (_closed) {  // unloaded while this was drawn: the slots are already empty
@@ -499,7 +523,7 @@ static void NXFreeBuffer(void* info, const void* data, size_t size) {
             if (_slots[oldest].image) {
                 CGImageRelease(_slots[oldest].image);
             }
-            _slots[oldest] = (NXFrameSlot){ ms, w, h, YES, image, ++_age };
+            _slots[oldest] = (NXFrameSlot){ ms, canvas, YES, image, ++_age };
             ready = now ? self.onFrameReady : nil;
         }
         if (ready) {
@@ -508,18 +532,15 @@ static void NXFreeBuffer(void* info, const void* data, size_t size) {
     }
 }
 
-- (void)request:(long long)ms now:(BOOL)now width:(int)w height:(int)h {
+- (void)request:(long long)ms now:(BOOL)now canvas:(NXCanvas)canvas {
     BOOL start = NO;
     @synchronized(self) {
         if (_closed || !_track) {
             return;
         }
-        if (w != _wantW || h != _wantH) {
-            _wantW = w;
-            _wantH = h;
-        }
+        _want = canvas;
         _wantStorage = self.videoSize;
-        if ([self slotFor:ms width:w height:h] >= 0) {
+        if ([self slotFor:ms canvas:canvas] >= 0) {
             return;
         }
         if (now) {
@@ -546,31 +567,31 @@ static long long NXMs(double seconds) {
     return isfinite(seconds) ? (long long)llround(seconds * 1000) : LLONG_MIN;
 }
 
-- (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels ready:(BOOL*)ready {
+- (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels picture:(CGRect)picture ready:(BOOL*)ready {
     *ready = NO;
     long long ms = NXMs(seconds);
     if (!_track || _closed || ms == LLONG_MIN || pixels.width < 2 || pixels.height < 2) {
         return NULL;
     }
-    int w = (int)pixels.width, h = (int)pixels.height;
+    NXCanvas canvas = NXCanvasFor(pixels, picture);
     @synchronized(self) {
-        int slot = [self slotFor:ms width:w height:h];
+        int slot = [self slotFor:ms canvas:canvas];
         if (slot >= 0) {
             *ready = YES;
             _slots[slot].age = ++_age;
             return _slots[slot].image ? CGImageRetain(_slots[slot].image) : NULL;
         }
     }
-    [self request:ms now:YES width:w height:h];
+    [self request:ms now:YES canvas:canvas];
     return NULL;
 }
 
-- (void)prepareImageAt:(double)seconds pixels:(CGSize)pixels {
+- (void)prepareImageAt:(double)seconds pixels:(CGSize)pixels picture:(CGRect)picture {
     long long ms = NXMs(seconds);
     if (ms == LLONG_MIN || pixels.width < 2 || pixels.height < 2) {
         return;
     }
-    [self request:ms now:NO width:(int)pixels.width height:(int)pixels.height];
+    [self request:ms now:NO canvas:NXCanvasFor(pixels, picture)];
 }
 
 - (double)renderMs {

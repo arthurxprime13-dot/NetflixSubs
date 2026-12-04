@@ -17,15 +17,18 @@
 // Size of the video picture in pixels (for the script's aspect ratio).
 @property (nonatomic) CGSize videoSize;
 
-// The subtitles for `seconds` as an image the size of `pixels` (the on-screen video
-// rectangle in pixels). Rendering runs on a background queue: when that frame is ready
+// The subtitles for `seconds` as an image the size of `pixels`. `picture` is the video
+// picture within it, in pixels: the whole of it, or reaching beyond it when the screen
+// cuts the picture off (signs keep their place in the picture, dialogue stays in the
+// image). Rendering runs on a background queue: when that frame is ready
 // *ready is YES and the result is its picture (NULL = nothing on screen); otherwise it
 // is requested (replacing an older request) and onFrameReady runs on the main thread
 // once it is done. Main thread.
-- (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels ready:(BOOL*)ready CF_RETURNS_RETAINED;
+- (CGImageRef)copyImageAt:(double)seconds pixels:(CGSize)pixels picture:(CGRect)picture ready:(BOOL*)ready
+    CF_RETURNS_RETAINED;
 
 // Renders a frame ahead of time (the next video frame while playing). Main thread.
-- (void)prepareImageAt:(double)seconds pixels:(CGSize)pixels;
+- (void)prepareImageAt:(double)seconds pixels:(CGSize)pixels picture:(CGRect)picture;
 
 // Called on the main thread when a frame asked for by copyImageAt: is ready.
 @property (nonatomic, copy) void (^onFrameReady)(void);

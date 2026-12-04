@@ -15,6 +15,8 @@
 //        swipe up / down, left 30 %    brightness
 //        tap and hold                  2x speed while held
 //        two-finger tap                play / pause
+//        pinch                         zoom, with Outplayer's levels
+//        two-finger swipe              move a picture zoomed past the screen
 //    - with haptics for all of the above. The side buttons keep iOS's volume pill.
 //  Taps, Netflix's buttons and its timeline are left to Netflix; once one of these
 //  gestures starts, Netflix's own taps wait for it, so its controls stay hidden.
@@ -30,6 +32,7 @@
 #import <mach/mach.h>
 #import <os/proc.h>
 #import "NXGestureZones.h"
+#import "NXZoom.h"
 #import "NXSubtitles.h"
 #import "NXHUD.h"
 #import "NXLog.h"
@@ -209,6 +212,10 @@ static NSString* NXMemory(void) {
     NXHUD* _hud;
     NSArray<UIGestureRecognizer*>* _gestures;
     NSArray<UIGestureRecognizer*>* _exclusive;  // Netflix's gestures wait for these to fail
+    UIPinchGestureRecognizer* _pinch;     // zoom
+    UIPanGestureRecognizer* _drag;        // two fingers: moves a zoomed picture
+    NXZoom* _zoom;
+    int _zoomReach;                       // the zoom level last within the pinch's reach
     MPVolumeView* _volumeView;
 
     // Netflix's own screens / subtitles, found by looking, never hooked.
@@ -312,6 +319,7 @@ static NSString* NXMemory(void) {
         [self watchFrames:_subtitles];
         _netflixSubtitleLayers = [NSHashTable weakObjectsHashTable];
         _netflixVolumeViews = [NSHashTable weakObjectsHashTable];
+        _zoom = [NXZoom new];
         _shifted = [NSHashTable weakObjectsHashTable];
         _rate = 1;
         _gridPhase = NAN;
@@ -452,7 +460,8 @@ static NSString* NXMemory(void) {
     if (screen.width <= screen.height) {
         return NO;
     }
-    CGRect frame = [layer convertRect:layer.bounds toLayer:window.layer];
+    // (as Netflix lays it out: a zoom must not make it stop counting as the player)
+    CGRect frame = [view.layer convertRect:NXUnzoomed(layer.bounds, layer, view.layer) toLayer:window.layer];
     CGRect visible = CGRectIntersection(frame, window.bounds);
     BOOL edgeToEdge = visible.size.width >= screen.width * 0.9 || visible.size.height >= screen.height * 0.9;
     BOOL large = visible.size.width * visible.size.height >= screen.width * screen.height * 0.5;
@@ -515,6 +524,7 @@ static NSString* NXMemory(void) {
         kCAOnOrderOut : NSNull.null,
     };
     [host.layer addSublayer:_subtitleLayer];
+    [_zoom attach:playerLayer host:host];
 
     UIWindow* window = host.window;
     UILayoutGuide* safe = window.safeAreaLayoutGuide;
@@ -568,6 +578,7 @@ static NSString* NXMemory(void) {
     _legibleCleared = NO;
     [_displayLink invalidate];
     _displayLink = nil;
+    [_zoom detach];
     [_subtitleLayer removeFromSuperlayer];
     _subtitleLayer = nil;
     [_hud removeFromSuperview];
@@ -582,6 +593,8 @@ static NSString* NXMemory(void) {
         [g.view removeGestureRecognizer:g];
     }
     _gestures = nil;
+    _pinch = nil;
+    _drag = nil;
     _playerLayer = nil;
     _host = nil;
     _exclusive = nil;
@@ -1029,6 +1042,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
         [self setNetflixSubtitlesHidden:[self trackOn] || _matchOutput != nil];
         [self applyNetflixSubtitleSelection];
     }
+    [_zoom refresh];
     [self drawSubtitles:playerLayer host:host];
     [CATransaction commit];
 }
@@ -1196,7 +1210,16 @@ static UIView* NXControllerViewHolding(UIView* view) {
     if (CGRectIsEmpty(video)) {
         video = playerLayer.bounds;
     }
-    CGRect frame = [host.layer convertRect:video fromLayer:playerLayer];
+    // The picture where it appears (zoom included), and the part of it on screen: the
+    // image covers that part, so a cut-off picture keeps the dialogue in view.
+    CGRect shown = [_zoom shown:NXUnzoomed(video, playerLayer, host.layer)];
+    CGRect screen = [_zoom screen];
+    CGRect canvas = shown;
+    if (!CGRectIsNull(screen) && !CGRectContainsRect(CGRectInset(screen, -1, -1), shown) &&
+        !CGRectIsEmpty(CGRectIntersection(shown, screen))) {
+        canvas = CGRectIntersection(shown, screen);
+    }
+    CGRect frame = [_zoom sublayerFrameFor:canvas];
     if (!CGRectEqualToRect(_subtitleLayer.frame, frame)) {
         _subtitleLayer.frame = frame;
     }
@@ -1215,9 +1238,14 @@ static UIView* NXControllerViewHolding(UIView* view) {
     double frameLength = [self frameDuration];
     now = NXFrameShowingAt(now, frameLength, isnan(_gridPhase) ? 0 : _gridPhase) + frameLength * 0.05;
     CGFloat scale = MIN(UIScreen.mainScreen.scale, kMaxRenderScale);
-    CGSize pixels = CGSizeMake(floor(frame.size.width * scale), floor(frame.size.height * scale));
+    CGSize pixels = CGSizeMake(floor(canvas.size.width * scale), floor(canvas.size.height * scale));
+    CGRect picture = CGRectMake(0, 0, pixels.width, pixels.height);
+    if (!CGRectEqualToRect(canvas, shown)) {
+        picture = CGRectMake((shown.origin.x - canvas.origin.x) * scale, (shown.origin.y - canvas.origin.y) * scale,
+                             shown.size.width * scale, shown.size.height * scale);
+    }
     BOOL ready = NO;
-    CGImageRef image = [_subtitles copyImageAt:now * _rate - _delay pixels:pixels ready:&ready];
+    CGImageRef image = [_subtitles copyImageAt:now * _rate - _delay pixels:pixels picture:picture ready:&ready];
     if (ready) {
         if (_subtitleLayer.contents != (__bridge id)image) {
             _subtitleLayer.contents = (__bridge id)image;
@@ -1236,7 +1264,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     }
     // Playing: the next video frame is rendered while this one shows, so it is ready in time.
     if (playerLayer.player.rate > 0) {
-        [_subtitles prepareImageAt:(now + frameLength) * _rate - _delay pixels:pixels];
+        [_subtitles prepareImageAt:(now + frameLength) * _rate - _delay pixels:pixels picture:picture];
     }
     [self reportDrawing];
 }
@@ -1628,7 +1656,13 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     UITapGestureRecognizer* twoTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(twoFingerTapped:)];
     twoTap.numberOfTouchesRequired = 2;
 
-    _gestures = @[ pan, hold, twoTap ];
+    _pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinched:)];
+
+    _drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)];
+    _drag.minimumNumberOfTouches = 2;
+    _drag.maximumNumberOfTouches = 2;
+
+    _gestures = @[ pan, hold, twoTap, _pinch, _drag ];
     _exclusive = @[ pan, hold ];
     for (UIGestureRecognizer* g in _gestures) {
         g.delegate = self;
@@ -1641,11 +1675,21 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
 }
 
 // Netflix's taps (show controls, double-tap skip) wait until our swipe / hold has
-// failed, which happens as soon as a finger lifts without moving.
+// failed, which happens as soon as a finger lifts without moving. Netflix's own pinch
+// (fit or fill) waits for ours, so only one of them zooms.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture
     shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer*)other {
-    return [_exclusive containsObject:gesture] && ![_gestures containsObject:other] &&
-           [other isKindOfClass:UITapGestureRecognizer.class] && other.view.window == _host.window;
+    if ([_gestures containsObject:other] || other.view.window != _host.window) {
+        return NO;
+    }
+    if (gesture == _pinch) {
+        return [other isKindOfClass:UIPinchGestureRecognizer.class];
+    }
+    return [_exclusive containsObject:gesture] && [other isKindOfClass:UITapGestureRecognizer.class];
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer*)gesture {
+    return gesture != _drag || (!_zoom.pinching && [_zoom canDrag]);
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture shouldReceiveTouch:(UITouch*)touch {
@@ -1719,6 +1763,9 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer*)other {
+    if ((gesture == _pinch && other == _drag) || (gesture == _drag && other == _pinch)) {
+        return YES;
+    }
     return ![_gestures containsObject:other];  // alongside Netflix's, but one of ours at a time
 }
 
@@ -1964,6 +2011,68 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
             [slider sendActionsForControlEvents:UIControlEventValueChanged];
             return;
         }
+    }
+}
+
+- (void)pinched:(UIPinchGestureRecognizer*)pinch {
+    CGPoint finger = [pinch locationInView:pinch.view];  // the window
+    switch (pinch.state) {
+        case UIGestureRecognizerStateBegan:
+            if (![_zoom beginPinch:finger]) {
+                pinch.enabled = NO;  // no picture to zoom yet
+                pinch.enabled = YES;
+                return;
+            }
+            _drag.enabled = NO;  // the pinch moves the picture too
+            _drag.enabled = YES;
+            _zoomReach = _zoom.reach;
+            break;
+        case UIGestureRecognizerStateChanged:
+            if (!_zoom.pinching || pinch.numberOfTouches < 2) {
+                return;  // (with one finger up, the middle would jump to the other)
+            }
+            [_zoom pinch:pinch.scale at:finger];
+            if (_zoom.reach != _zoomReach) {
+                _zoomReach = _zoom.reach;
+                if (_zoomReach >= 0) {
+                    [NXHaptics tick];
+                }
+            }
+            [_hud showTitle:_zoom.title image:_zoom.symbol fraction:-1 left:nil right:nil hold:YES];
+            break;
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled:
+            if (!_zoom.pinching) {
+                return;
+            }
+            [_zoom endPinch];
+            if (_zoom.reach >= 0) {
+                [NXHaptics bump];
+            }
+            [_hud showTitle:_zoom.title image:_zoom.symbol fraction:-1 left:nil right:nil hold:YES];
+            [_hud hideSoon];
+            break;
+        default:
+            break;
+    }
+}
+
+- (void)dragged:(UIPanGestureRecognizer*)drag {
+    switch (drag.state) {
+        case UIGestureRecognizerStateBegan:
+            [_zoom beginDrag];
+            break;
+        case UIGestureRecognizerStateChanged:
+            if (drag.numberOfTouches == 2) {
+                [_zoom drag:[drag translationInView:drag.view]];
+            }
+            break;
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled:
+            [_zoom endDrag];
+            break;
+        default:
+            break;
     }
 }
 
@@ -2653,7 +2762,10 @@ static NSString* NXFourCC(FourCharCode code) {
                                                 nominalFPS > 0 ? [NSString stringWithFormat:@"%.3f", nominalFPS] : @"–",
                                                 currentFPS > 0 ? [NSString stringWithFormat:@"%.1f", currentFPS] : @"–"]];
     [lines addObject:[NSString stringWithFormat:@"Size      player %.0fx%.0f  track %@", size.width, size.height, trackSize]];
-    [lines addObject:[NSString stringWithFormat:@"On screen %.0fx%.0f px", drawn.width * scale, drawn.height * scale]];
+    double zoom = _zoom.factor;
+    [lines addObject:[NSString stringWithFormat:@"On screen %.0fx%.0f px%@", drawn.width * scale * zoom,
+                                                drawn.height * scale * zoom,
+                                                _zoom.zoomed ? [NSString stringWithFormat:@"  zoom x%.2f", zoom] : @""]];
     [lines addObject:[NSString stringWithFormat:@"Cap       %@  %@",
                                                 cap.width > 0 ? [NSString stringWithFormat:@"%.0fx%.0f", cap.width, cap.height] : @"no size cap",
                                                 item.preferredPeakBitRate > 0 ? NXMbps(item.preferredPeakBitRate) : @"no bitrate cap"]];

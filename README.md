@@ -87,6 +87,18 @@ Liquid Glass as the menu.
 | Swipe up / down, left 30 % | Brightness (tick every 1 %); Netflix's own brightness pop-up is hidden meanwhile |
 | Tap and hold | 2× speed while held |
 | Two-finger tap | Play / pause (haptic only) |
+| Pinch | Zoom, with Outplayer's levels (below) |
+| Two-finger swipe | Move a picture zoomed past the screen's edges |
+
+Zoom follows Outplayer 2026.13 (read from its app): the pinch is free from **Fit in Safe
+Area** up to about four times that, with three levels to land on: safe area, **Fit**, and
+**Fill Screen**. Within 8 % of a level you feel a tick and the HUD names it; letting go
+there takes it. In between the HUD shows the size in percent of Fit. The spot between
+your fingers stays under them. The zoom is kept for the next episode until Netflix is
+closed. Netflix's own two-step pinch is replaced; its zoom button still works and ends
+the pinch zoom. Signs stay on their place in the picture; dialogue stays on screen when
+the picture is cut off (libass margins, as in mpv). Netflix's own subtitles are not
+zoomed.
 
 The side buttons bring up iOS's own volume pill; a volume swipe shows only the swipe
 HUD. A volume view in the window is what keeps the pill away, so the tweak's is there
