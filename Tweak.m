@@ -32,6 +32,7 @@
 #import <mach/mach.h>
 #import <os/proc.h>
 #import "NXGestureZones.h"
+#import "NXHook.h"
 #import "NXZoom.h"
 #import "NXSubtitles.h"
 #import "NXHUD.h"
@@ -261,8 +262,6 @@ static NSString* NXMemory(void) {
     UIVisualEffectView* _stats;  // the stats panel
     UILabel* _statsLabel;
     __weak UIView* _hiddenControls;       // Netflix's controls layer, hidden while the menu is open
-    __weak UIView* _hiddenBrightness;     // Netflix's brightness slider, hidden while we swipe it
-    NSUInteger _brightnessSwipes;
     NSUInteger _volumeBorrows;            // see borrowVolumeViewFor:
     NSHashTable<UIView*>* _netflixVolumeViews;  // Netflix's, hidden while the player shows
     __weak UIView* _panelRoot;            // Netflix's Audio & Subtitles view holding it
@@ -566,8 +565,6 @@ static NSString* NXMemory(void) {
     [self setNetflixSubtitlesHidden:NO];
     [self closeMenu];
     [self removeMenuButton];
-    _hiddenBrightness.hidden = NO;
-    _hiddenBrightness = nil;
     [self showNetflixControls];
     if (_matchOutput) {
         [self finishMatch:@"the player closed"];
@@ -1820,7 +1817,6 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
             } else if (fabs(v.y) > fabs(v.x) && zone == NXZoneBrightness) {
                 _pan = NXPanBrightness;
                 _panStart = UIScreen.mainScreen.brightness;
-                [self hideNetflixBrightness];
             } else {
                 _pan = NXPanNone;
             }
@@ -1837,9 +1833,6 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
             }
             if (_pan != NXPanNone) {
                 [_hud hideSoon];
-            }
-            if (_pan == NXPanBrightness) {
-                [self showNetflixBrightnessSoon];
             }
             if (_pan == NXPanVolume) {
                 [self borrowVolumeViewFor:kVolumeViewAfter];
@@ -1919,47 +1912,6 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
         case NXPanNone:
             break;
     }
-}
-
-// Changing the brightness makes Netflix pop up its own brightness slider, next to
-// our HUD. It is hidden while our swipe runs and shown again once Netflix's own
-// pop-up would have faded.
-- (void)hideNetflixBrightness {
-    _brightnessSwipes++;
-    if (_hiddenBrightness) {
-        return;
-    }
-    UIView* slider = nil;
-    NSMutableArray<UIView*>* stack = [NSMutableArray arrayWithObject:_host.window ?: UIView.new];
-    NSUInteger visited = 0;
-    while (stack.count && !slider && visited < 6000) {
-        UIView* v = stack.lastObject;
-        [stack removeLastObject];
-        visited++;
-        if ([v.accessibilityLabel isEqualToString:@"Brightness Slider"]) {
-            slider = v;
-        }
-        [stack addObjectsFromArray:v.subviews];
-    }
-    // The slider and its sun icon: the largest narrow ancestor holding both.
-    UIView* group = slider;
-    while (group.superview && group.superview.bounds.size.width < 120 && group.superview != _host.window) {
-        group = group.superview;
-    }
-    if (group && !group.hidden) {
-        group.hidden = YES;
-        _hiddenBrightness = group;
-    }
-}
-
-- (void)showNetflixBrightnessSoon {
-    NSUInteger swipe = _brightnessSwipes;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (swipe == self->_brightnessSwipes && self->_pan != NXPanBrightness) {
-            self->_hiddenBrightness.hidden = NO;
-            self->_hiddenBrightness = nil;
-        }
-    });
 }
 
 // While a volume view is in the window iOS shows no volume pill. Ours is there only
@@ -3159,6 +3111,27 @@ static id<NXNativeRowHost> NXRowHost(void) {
     return NXController.shared;
 }
 
+// Netflix's brightness bar is removed: the swipe in the left zone does its job, and a
+// pinch or a swipe could catch the bar. Netflix's controls still hold the view and
+// talk to it, but it draws nothing and takes no touches (nor shows itself when the
+// brightness changes). NFUISystemBrightnessViewRefresh is Netflix 26.7.0's.
+static void NXRemoveBrightnessBar(void) {
+    Class bar = NSClassFromString(@"NFUISystemBrightnessViewRefresh");
+    BOOL untouchable = NXSwapMethod(bar, @selector(hitTest:withEvent:), "@@:{CGPoint=dd}@", ^IMP(IMP original) {
+        return imp_implementationWithBlock(^UIView*(UIView* view, CGPoint point, UIEvent* event) {
+            return nil;
+        });
+    });
+    BOOL unseen = NXSwapMethod(bar, @selector(didMoveToWindow), "v@:", ^IMP(IMP original) {
+        return imp_implementationWithBlock(^(UIView* view) {
+            ((void (*)(id, SEL))original)(view, @selector(didMoveToWindow));
+            view.maskView = [UIView new];  // an empty mask: whatever Netflix does, nothing shows
+            view.accessibilityElementsHidden = YES;
+        });
+    });
+    NXLog(@"brightness bar: %@", untouchable && unseen ? @"Netflix's removed" : @"Netflix's view is not as expected; left in place");
+}
+
 __attribute__((constructor)) static void NXInit(void) {
     @autoreleasepool {
         NXLog(@"loaded into %@ %@", NSBundle.mainBundle.bundleIdentifier,
@@ -3166,6 +3139,7 @@ __attribute__((constructor)) static void NXInit(void) {
         NXNativeRowInstall(NXRowHost);
         NXQualityLogInstall();
         NXTimingProbeInstall();
+        NXRemoveBrightnessBar();
         dispatch_async(dispatch_get_main_queue(), ^{
             [NXController.shared start];
         });

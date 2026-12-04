@@ -84,7 +84,7 @@ Liquid Glass as the menu.
 | --- | --- |
 | Swipe left / right | Seek, with Outplayer's seek HUD (tick every 10 s, bump at the ends) |
 | Swipe up / down, right 30 % | Volume (tick every 1 %) |
-| Swipe up / down, left 30 % | Brightness (tick every 1 %); Netflix's own brightness pop-up is hidden meanwhile |
+| Swipe up / down, left 30 % | Brightness (tick every 1 %) |
 | Tap and hold | 2× speed while held |
 | Two-finger tap | Play / pause (haptic only) |
 | Pinch | Zoom, with Outplayer's levels (below) |
@@ -104,6 +104,9 @@ The side buttons bring up iOS's own volume pill; a volume swipe shows only the s
 HUD. A volume view in the window is what keeps the pill away, so the tweak's is there
 only around a swipe, and any invisible one of Netflix's is hidden while the player shows
 (the log says `volume: hid Netflix's invisible volume view` if one was found).
+
+Netflix's own brightness bar is removed (the left swipe replaces it): its view
+(`NFUISystemBrightnessViewRefresh`) is given an empty mask and takes no touches.
 
 Netflix keeps its own taps, buttons, timeline and double-tap skip. While its controls
 show, a swipe or hold that starts on the timeline's row or below it is Netflix's (the
@@ -151,8 +154,8 @@ A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
 
 ## How it works
 
-- `Tweak.m` hooks no Netflix method: it only looks at Netflix's views and uses public
-  UIKit / AVFoundation calls.
+- `Tweak.m` hooks two methods of one Netflix view, the brightness bar it removes.
+  Otherwise it only looks at Netflix's views and uses public UIKit / AVFoundation calls.
 - Twice a second the tweak looks through the app's windows for a visible `AVPlayerLayer`
   (Netflix plays through AVFoundation). While one is on screen it adds a subtitle layer over
   the video rectangle (`videoRect`), an HUD and gesture recognizers on the window that run
