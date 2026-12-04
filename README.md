@@ -75,22 +75,29 @@ Help ─────────────────────────
 - While the menu is open Netflix's controls are hidden (the picture and subtitles stay).
   Tap outside the menu to close it. Swipes on the player are off while it is open.
 
-Gestures on the player (with haptics). The edge strips are the outer 17 % of the
-screen width on each side; the swipe HUD uses the same Liquid Glass as the menu.
+Gestures on the player (with haptics). Brightness and volume use Outplayer's zones
+(read from Outplayer 2026.13), judged by where the finger first touches: the left 30 %
+of the screen, the right 30 %, and nothing in the middle. The swipe HUD uses the same
+Liquid Glass as the menu.
 
 | Gesture | Action |
 | --- | --- |
 | Swipe left / right | Seek, with Outplayer's seek HUD (tick every 10 s, bump at the ends) |
-| Swipe up / down, right edge strip | Volume (tick every 1 %) |
-| Swipe up / down, left edge strip | Brightness (tick every 1 %); Netflix's own brightness pop-up is hidden meanwhile |
+| Swipe up / down, right 30 % | Volume (tick every 1 %) |
+| Swipe up / down, left 30 % | Brightness (tick every 1 %); Netflix's own brightness pop-up is hidden meanwhile |
 | Tap and hold | 2× speed while held |
 | Two-finger tap | Play / pause (haptic only) |
 | Two-finger swipe left / right | Subtitle delay (0.1 s per 10 pt; + shows lines later) |
 
-Netflix keeps its own taps, buttons, scrubber and double-tap skip. A swipe or hold does
-not bring up Netflix's controls: Netflix's taps wait for it, and its touches are
-cancelled once it starts. The HUD sits at the top left, under Netflix's title. Only a
-full-screen player is used, so the Home screen's trailers are left alone.
+Netflix keeps its own taps, buttons, timeline and double-tap skip. While its controls
+show, a swipe or hold that starts on the timeline's row or below it is Netflix's (the
+row is found by the "Remaining Time" text it exposes, so this needs Netflix in
+English). A swipe or hold does not bring up Netflix's controls: Netflix's taps wait for
+it, and its touches are cancelled once it starts. The HUD is centred along the top
+edge. Only a full-screen player is used, so the Home screen's trailers are left alone.
+
+The debug log notes the app going inactive or to the background, memory warnings, each
+new playing item and the memory in use once a minute, to narrow down an app that dies.
 
 - The delay is remembered per file, and a new file starts from the last delay used
   (a release is usually off by the same amount on every episode).

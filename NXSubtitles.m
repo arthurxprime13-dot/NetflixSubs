@@ -481,6 +481,11 @@ static void NXFreeBuffer(void* info, const void* data, size_t size) {
         CGImageRef image = [self renderFrameMs:ms width:w height:h storage:storage];
         void (^ready)(void) = nil;
         @synchronized(self) {
+            if (_closed) {  // unloaded while this was drawn: the slots are already empty
+                CGImageRelease(image);
+                _working = NO;
+                return;
+            }
             int oldest = 0;
             for (int i = 0; i < kSlots; i++) {
                 if (!_slots[i].valid) {

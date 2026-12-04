@@ -11,13 +11,13 @@
 //      ("S1:E2" -> a file named ...S01E02...);
 //    - adds gesture recognizers to the window, next to Netflix's own:
 //        swipe left / right            seek (Outplayer-style HUD)
-//        swipe up / down, right edge   volume
-//        swipe up / down, left edge    brightness
+//        swipe up / down, right 30 %   volume (Outplayer's zones)
+//        swipe up / down, left 30 %    brightness
 //        tap and hold                  2x speed while held
 //        two-finger tap                play / pause
 //        two-finger swipe left / right subtitle delay
 //    - with haptics for all of the above.
-//  Taps, Netflix's buttons and its scrubber are left to Netflix; once one of these
+//  Taps, Netflix's buttons and its timeline are left to Netflix; once one of these
 //  gestures starts, Netflix's own taps wait for it, so its controls stay hidden.
 
 #import <UIKit/UIKit.h>
@@ -28,6 +28,9 @@
 #import <objc/message.h>
 #import <string.h>
 #import <stdlib.h>
+#import <mach/mach.h>
+#import <os/proc.h>
+#import "NXGestureZones.h"
 #import "NXSubtitles.h"
 #import "NXHUD.h"
 #import "NXLog.h"
@@ -41,8 +44,8 @@
 static const NSTimeInterval kScanInterval = 0.5;
 static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole screen
 static const NSTimeInterval kPreviewInterval = 0.15;
-static const CGFloat kEdgeZone = 0.17;  // brightness / volume strips: this share of the screen width at each edge
 static const CGFloat kMaxRenderScale = 2;
+static const NSTimeInterval kMemoryInterval = 60;  // how often memory is logged while a player shows
 
 static NSString* const kDelaysKey = @"NXSubsDelays";          // { subtitle file name : seconds }
 static NSString* const kLastDelayKey = @"NXSubsLastDelay";    // starting delay for new files
@@ -118,6 +121,19 @@ typedef NS_ENUM(NSInteger, NXPick) {
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
 }
 @end
+
+#pragma mark - Memory
+
+// What the app uses and what iOS still allows it, for the log: an app that runs out
+// is killed without a word.
+static NSString* NXMemory(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    double used = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS
+                      ? info.phys_footprint / 1048576.0
+                      : -1;
+    return [NSString stringWithFormat:@"memory %.0f MB used, %.0f MB left", used, os_proc_available_memory() / 1048576.0];
+}
 
 #pragma mark - Screen text
 
@@ -266,6 +282,12 @@ typedef NS_ENUM(NSInteger, NXPick) {
     CFTimeInterval _lastPreview;
     float _rateBeforeHold;
     int _misses;
+    CGFloat _touchX;                // where the one-finger swipe's finger first touched (window)
+    NSTimeInterval _timelineTouch;  // the touch _onTimeline answers for
+    BOOL _onTimeline;
+    int _timelineLogs;
+    __weak AVPlayerItem* _seenItem;  // for the log: the item last playing
+    CFTimeInterval _memoryAt;
 }
 
 + (instancetype)shared {
@@ -295,10 +317,34 @@ typedef NS_ENUM(NSInteger, NXPick) {
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(becameActive) name:UIApplicationDidBecomeActiveNotification object:nil];
     [center addObserver:self selector:@selector(resignedActive) name:UIApplicationWillResignActiveNotification object:nil];
+    // Only for the log: whether the app was left by hand or just stopped.
+    [center addObserver:self selector:@selector(logAppState:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(logAppState:) name:UIApplicationWillTerminateNotification object:nil];
+    [center addObserver:self selector:@selector(logAppState:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     [self becameActive];
 }
 
+- (void)logAppState:(NSNotification*)note {
+    NXLog(@"app: %@; %@", note.name, NXMemory());
+}
+
+// Which item is playing and how much memory there is, so a log that stops short
+// shows what was going on.
+- (void)noteItem {
+    AVPlayerItem* item = self.player.currentItem;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (item != _seenItem) {
+        _seenItem = item;
+        _memoryAt = now;
+        NXLog(@"playing item is now %p; %@", item, NXMemory());
+    } else if (now - _memoryAt >= kMemoryInterval) {
+        _memoryAt = now;
+        NXLog(@"playing at %.0f s; %@", CMTimeGetSeconds(self.player.currentTime), NXMemory());
+    }
+}
+
 - (void)becameActive {
+    NXLog(@"app: active");
     [_scanTimer invalidate];
     _scanTimer = [NSTimer scheduledTimerWithTimeInterval:kScanInterval
                                                   target:self
@@ -309,6 +355,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
 }
 
 - (void)resignedActive {
+    NXLog(@"app: inactive");
     [_scanTimer invalidate];
     _scanTimer = nil;
     _displayLink.paused = YES;
@@ -375,6 +422,7 @@ typedef NS_ENUM(NSInteger, NXPick) {
     [self findNetflixSubtitleLayers];
     [self placeMenuButton];
     [self checkLength];
+    [self noteItem];
     NXQualityLogItem(self.player.currentItem);
     NXTimingProbeItem(self.player.currentItem, _show, _episode);
     if (_matchOutput && self.player.currentItem != _matchItem) {
@@ -456,12 +504,12 @@ typedef NS_ENUM(NSInteger, NXPick) {
     UIWindow* window = host.window;
     UILayoutGuide* safe = window.safeAreaLayoutGuide;
 
-    // HUD: top left, under Netflix's title.
+    // HUD: centred, just under the top edge.
     _hud = [NXHUD new];
     [window addSubview:_hud];
     [NSLayoutConstraint activateConstraints:@[
-        [_hud.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
-        [_hud.topAnchor constraintEqualToAnchor:safe.topAnchor constant:72],
+        [_hud.centerXAnchor constraintEqualToAnchor:window.centerXAnchor],
+        [_hud.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
     ]];
 
     // An off-screen volume view: lets the tweak set the system volume and keeps
@@ -488,6 +536,9 @@ typedef NS_ENUM(NSInteger, NXPick) {
 }
 
 - (void)detach {
+    if (_displayLink) {
+        NXLog(@"player closed; %@", NXMemory());
+    }
     [self setNetflixSubtitlesHidden:NO];
     [self closeMenu];
     [self removeMenuButton];
@@ -1592,7 +1643,47 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     if (![host isDescendantOfView:top.view]) {
         return NO;
     }
-    return CGRectContainsPoint(host.bounds, [touch locationInView:host]);
+    if (!CGRectContainsPoint(host.bounds, [touch locationInView:host])) {
+        return NO;
+    }
+    // The one-finger swipe and the hold stay off Netflix's timeline.
+    if ([_exclusive containsObject:gesture]) {
+        if ([self onNetflixTimeline:touch]) {
+            return NO;
+        }
+        if ([gesture isKindOfClass:UIPanGestureRecognizer.class]) {
+            _touchX = [touch locationInView:gesture.view].x;
+        }
+    }
+    return YES;
+}
+
+// Netflix draws its timeline in SwiftUI (no UIControl to stop at), so it is found by
+// the text it exposes. Looked up when a finger lands low on the screen.
+- (BOOL)onNetflixTimeline:(UITouch*)touch {
+    if (touch.timestamp == _timelineTouch) {
+        return _onTimeline;  // the same touch, asked for the other gesture
+    }
+    _timelineTouch = touch.timestamp;
+    _onTimeline = NO;
+    UIWindow* window = _host.window;
+    CGPoint p = [touch locationInView:window];
+    CGSize screen = window.bounds.size;
+    if (!window || p.y < screen.height * NXZ_TIMELINE_LOWEST - NXZ_TIMELINE_REACH) {
+        return NO;
+    }
+    for (NXItem* item in [self screenItems]) {
+        if (item.view.window == window && [item.text hasPrefix:@"Remaining Time"] &&
+            nxz_on_timeline(p.y, CGRectGetMidY(item.frame), screen.height)) {
+            _onTimeline = YES;
+            if (_timelineLogs++ < 8) {
+                NXLog(@"timeline: touch at %.0f, %.0f left to Netflix (\"%@\" at %@, screen %.0fx%.0f)", p.x, p.y, item.text,
+                      NSStringFromCGRect(item.frame), screen.width, screen.height);
+            }
+            break;
+        }
+    }
+    return _onTimeline;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture
@@ -1637,20 +1728,17 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     switch (pan.state) {
         case UIGestureRecognizerStateBegan: {
             CGPoint v = [pan velocityInView:host];
-            // Brightness and volume start only in a strip along each screen edge;
-            // vertical swipes in the middle do nothing.
-            UIWindow* window = host.window;
-            CGFloat screenWidth = window.bounds.size.width;
-            CGFloat edgeX = [pan locationInView:window].x;
-            CGFloat zone = screenWidth * kEdgeZone;
+            // Brightness and volume go by where the finger first touched
+            // (NXGestureZones.h); vertical swipes in the middle do nothing.
+            NXZone zone = nxz_vertical(_touchX, pan.view.bounds.size.width);
             if (fabs(v.x) > fabs(v.y) * 1.2) {
                 _pan = [self duration] > 0 ? NXPanSeek : NXPanNone;
                 _panStart = CMTimeGetSeconds(self.player.currentTime);
                 _panTarget = _panStart;
-            } else if (fabs(v.y) > fabs(v.x) && edgeX > screenWidth - zone) {
+            } else if (fabs(v.y) > fabs(v.x) && zone == NXZoneVolume) {
                 _pan = NXPanVolume;
                 _panStart = AVAudioSession.sharedInstance.outputVolume;
-            } else if (fabs(v.y) > fabs(v.x) && edgeX < zone) {
+            } else if (fabs(v.y) > fabs(v.x) && zone == NXZoneBrightness) {
                 _pan = NXPanBrightness;
                 _panStart = UIScreen.mainScreen.brightness;
                 [self hideNetflixBrightness];

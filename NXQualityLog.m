@@ -263,6 +263,9 @@ void NXQualityLogItem(AVPlayerItem* item) {
         return;
     }
     AVURLAsset* asset = (AVURLAsset*)item.asset;
+    // Only the item's address goes into the block: holding the item there could make
+    // a background queue the one that releases it.
+    const void* tag = (__bridge const void*)item;
     [asset loadValuesAsynchronouslyForKeys:@[ @"variants" ] completionHandler:^{
         NSError* error = nil;
         if ([asset statusOfValueForKey:@"variants" error:&error] != AVKeyValueStatusLoaded) {
@@ -270,11 +273,11 @@ void NXQualityLogItem(AVPlayerItem* item) {
             return;
         }
         NSArray<AVAssetVariant*>* variants = asset.variants;
-        NXLog(@"quality: item %p was given %lu variants", item, (unsigned long)variants.count);
+        NXLog(@"quality: item %p was given %lu variants", tag, (unsigned long)variants.count);
         NSUInteger shown = 0;
         for (AVAssetVariant* variant in variants) {
             if (shown++ == 40) {
-                NXLog(@"quality: item %p  (rest not listed)", item);
+                NXLog(@"quality: item %p  (rest not listed)", tag);
                 break;
             }
             AVAssetVariantVideoAttributes* video = variant.videoAttributes;
@@ -283,7 +286,7 @@ void NXQualityLogItem(AVPlayerItem* item) {
             }
             FourCharCode codec = video.codecTypes.firstObject.unsignedIntValue;
             char fourcc[5] = { (char)(codec >> 24), (char)(codec >> 16), (char)(codec >> 8), (char)codec, 0 };
-            NXLog(@"quality: item %p  variant %.0fx%.0f  peak %.0f  average %.0f bit/s  %s", item, video.presentationSize.width,
+            NXLog(@"quality: item %p  variant %.0fx%.0f  peak %.0f  average %.0f bit/s  %s", tag, video.presentationSize.width,
                   video.presentationSize.height, variant.peakBitRate, variant.averageBitRate, codec ? fourcc : "?");
         }
     }];
