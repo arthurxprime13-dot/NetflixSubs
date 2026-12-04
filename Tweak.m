@@ -200,7 +200,11 @@ static NSString* NXMemory(void) {
 
     __weak AVPlayerLayer* _playerLayer;
     __weak UIView* _host;  // the view whose layer holds the player layer
-    UIView* _subtitleView;
+    // A bare layer, not a view: Netflix's player view replaces all of its layer's
+    // sublayers when it shows, hides or removes a player (episode changes). A view of
+    // ours in there lost its layer behind UIKit's back, and the app crashed on it.
+    CALayer* _subtitleLayer;
+    int _layerReturns;  // times Netflix took it out, for the log
     NXHUD* _hud;
     NSArray<UIGestureRecognizer*>* _gestures;
     NSArray<UIGestureRecognizer*>* _exclusive;  // Netflix's gestures wait for these to fail
@@ -496,10 +500,17 @@ static NSString* NXMemory(void) {
     NXLog(@"player found: %@ in %@ (%@)", NSStringFromClass(playerLayer.class), NSStringFromClass(host.class),
           NSStringFromClass(playerLayer.player.class));
 
-    _subtitleView = [UIView new];
-    _subtitleView.userInteractionEnabled = NO;
-    _subtitleView.layer.contentsGravity = kCAGravityResize;
-    [host addSubview:_subtitleView];
+    _subtitleLayer = [CALayer layer];
+    _subtitleLayer.contentsGravity = kCAGravityResize;
+    // No implicit fades or slides when the picture or its place changes.
+    _subtitleLayer.actions = @{
+        @"contents" : NSNull.null,
+        @"bounds" : NSNull.null,
+        @"position" : NSNull.null,
+        kCAOnOrderIn : NSNull.null,
+        kCAOnOrderOut : NSNull.null,
+    };
+    [host.layer addSublayer:_subtitleLayer];
 
     UIWindow* window = host.window;
     UILayoutGuide* safe = window.safeAreaLayoutGuide;
@@ -554,8 +565,8 @@ static NSString* NXMemory(void) {
     _legibleCleared = NO;
     [_displayLink invalidate];
     _displayLink = nil;
-    [_subtitleView removeFromSuperview];
-    _subtitleView = nil;
+    [_subtitleLayer removeFromSuperlayer];
+    _subtitleLayer = nil;
     [_hud removeFromSuperview];
     _hud = nil;
     [_volumeView removeFromSuperview];
@@ -638,7 +649,7 @@ static void NXCollectElements(id container, UIView* owner, UIWindow* window, NSM
             UIView* v = stack.lastObject;
             [stack removeLastObject];
             visited++;
-            if (v == _hud || v == _subtitleView || v == _volumeView || v == _menuButton || v.hidden || v.alpha < 0.05) {
+            if (v == _hud || v == _volumeView || v == _menuButton || v.hidden || v.alpha < 0.05) {
                 continue;
             }
             if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIButton.class]) {
@@ -840,7 +851,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
 - (void)setTrackOn:(BOOL)on {
     [NSUserDefaults.standardUserDefaults setBool:!on forKey:kOffKey];
     if (!on) {
-        _subtitleView.layer.contents = nil;
+        _subtitleLayer.contents = nil;
     }
     [self setNetflixSubtitlesHidden:[self trackOn]];
     [self applyNetflixSubtitleSelection];
@@ -971,7 +982,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
         CALayer* l = stack.lastObject;
         [stack removeLastObject];
         visited++;
-        if (l == _subtitleView.layer) {
+        if (l == _subtitleLayer) {
             continue;
         }
         NSString* name = NSStringFromClass(l.class);
@@ -1000,7 +1011,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
 - (void)tick {
     AVPlayerLayer* playerLayer = _playerLayer;
     UIView* host = _host;
-    if (!playerLayer || !host || !_subtitleView) {
+    if (!playerLayer || !host || !_subtitleLayer) {
         return;
     }
     _frame++;
@@ -1122,7 +1133,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
         NXController* me = weakSelf;
         AVPlayerLayer* playerLayer = me ? me->_playerLayer : nil;
         UIView* host = me ? me->_host : nil;
-        if (!playerLayer || !host || !me->_subtitleView) {
+        if (!playerLayer || !host || !me->_subtitleLayer) {
             return;
         }
         [CATransaction begin];
@@ -1150,11 +1161,27 @@ static UIView* NXControllerViewHolding(UIView* view) {
     _longestWait = 0;
 }
 
+// The subtitle layer stays the last of the player view's sublayers, and goes back
+// when Netflix has replaced them.
+- (void)keepSubtitleLayerOn:(CALayer*)root {
+    if (_subtitleLayer.superlayer != root) {
+        if (_layerReturns++ < 20) {
+            NXLog(@"Netflix replaced its player view's layers; subtitle layer put back");
+        }
+        [root addSublayer:_subtitleLayer];
+    } else if (root.sublayers.lastObject != _subtitleLayer) {
+        [root addSublayer:_subtitleLayer];  // moves it to the front
+    }
+}
+
 - (void)drawSubtitles:(AVPlayerLayer*)playerLayer host:(UIView*)host {
-    if (![self trackOn]) {
+    [self keepSubtitleLayerOn:host.layer];
+    // (A player layer Netflix has taken out has no place on screen; the next scan
+    // finds the one that replaced it.)
+    if (![self trackOn] || !playerLayer.superlayer) {
         _waitSince = 0;
-        if (_subtitleView.layer.contents) {
-            _subtitleView.layer.contents = nil;
+        if (_subtitleLayer.contents) {
+            _subtitleLayer.contents = nil;
         }
         return;
     }
@@ -1163,11 +1190,8 @@ static UIView* NXControllerViewHolding(UIView* view) {
         video = playerLayer.bounds;
     }
     CGRect frame = [host.layer convertRect:video fromLayer:playerLayer];
-    if (!CGRectEqualToRect(_subtitleView.frame, frame)) {
-        _subtitleView.frame = frame;
-    }
-    if (host.subviews.lastObject != _subtitleView) {
-        [host bringSubviewToFront:_subtitleView];
+    if (!CGRectEqualToRect(_subtitleLayer.frame, frame)) {
+        _subtitleLayer.frame = frame;
     }
     AVPlayerItem* item = playerLayer.player.currentItem;
     if (item && item.presentationSize.width > 0) {
@@ -1188,8 +1212,8 @@ static UIView* NXControllerViewHolding(UIView* view) {
     BOOL ready = NO;
     CGImageRef image = [_subtitles copyImageAt:now * _rate - _delay pixels:pixels ready:&ready];
     if (ready) {
-        if (_subtitleView.layer.contents != (__bridge id)image) {
-            _subtitleView.layer.contents = (__bridge id)image;
+        if (_subtitleLayer.contents != (__bridge id)image) {
+            _subtitleLayer.contents = (__bridge id)image;
         }
         if (_waitSince > 0) {
             double waited = (CACurrentMediaTime() - _waitSince) * 1000;
@@ -1254,7 +1278,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
             self->_delay = [self savedDelayFor:self->_subtitleName];
             self->_rate = [self savedRateFor:self->_subtitleName];
             self->_loadedAt = CACurrentMediaTime();
-            self->_subtitleView.layer.contents = nil;
+            self->_subtitleLayer.contents = nil;
             [self setNetflixSubtitlesHidden:[self trackOn]];
             [self refreshPanel];
             if (announce) {
@@ -1487,7 +1511,7 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     if (_subtitles.loaded || _subtitleName) {
         [_subtitles unload];
         _subtitleName = nil;
-        _subtitleView.layer.contents = nil;
+        _subtitleLayer.contents = nil;
         [self setNetflixSubtitlesHidden:NO];
         [self applyNetflixSubtitleSelection];
     }
@@ -2010,7 +2034,7 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         UIView* v = stack.lastObject;
         [stack removeLastObject];
         visited++;
-        if (v.hidden || v == _menuButton || v == _hud || v == _subtitleView) {
+        if (v.hidden || v == _menuButton || v == _hud) {
             continue;
         }
         // The page left under the player has its own Cast button in its navigation

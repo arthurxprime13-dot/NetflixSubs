@@ -138,10 +138,14 @@ A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
 - `Tweak.m` hooks no Netflix method: it only looks at Netflix's views and uses public
   UIKit / AVFoundation calls.
 - Twice a second the tweak looks through the app's windows for a visible `AVPlayerLayer`
-  (Netflix plays through AVFoundation). While one is on screen it adds a subtitle view over
+  (Netflix plays through AVFoundation). While one is on screen it adds a subtitle layer over
   the video rectangle (`videoRect`), an HUD and gesture recognizers on the window that run
   alongside Netflix's (`cancelsTouchesInView = NO`, never on Netflix's controls). Seeking
   and speed go through the `AVPlayer`; volume through an off-screen `MPVolumeView`.
+- The subtitles are a bare `CALayer`, never a view. Netflix 26.7.0's
+  `NFUIPlaylistPlayerView2` replaces all of its layer's sublayers when it shows, hides or
+  removes a player, and the tweak's view inside it is what the app crashed on (crash
+  reports of 2026-12-04). The layer is put back when Netflix takes it out.
 - `NXSubtitles.m` loads the file into libass (SRT/VTT are converted to a simple ASS
   script first) and, on every screen refresh, renders the frame for the player's
   current time minus the delay, blending libass's bitmaps into one image.
