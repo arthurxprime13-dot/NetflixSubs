@@ -5,6 +5,17 @@ from the device; a passing GitHub build is not a test result.
 
 **Status:** ✅ passed · ❌ failed · ⏳ not reported yet
 
+## Build files
+
+| File | Build |
+| --- | --- |
+| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_pip-test.ipa` | `8d1c178`: everything, picture in picture untested |
+| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_zoom.ipa` | `967c4c0`: zoom and side buttons passed |
+
+Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
+`tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
+need the patcher from their own commit).
+
 ## To test next: fansub in picture in picture (experimental)
 
 2026-12-05. Reported: the fansub track did not show in picture in picture (builds up
