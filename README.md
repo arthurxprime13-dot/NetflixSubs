@@ -118,9 +118,10 @@ starts while floating, no fansub is shown until it is opened in the app again. L
 lines start with `pip:`.
 
 Netflix keeps its own taps, buttons, timeline and double-tap skip. While its controls
-show, a swipe or hold that starts on the timeline's row or below it is Netflix's (the
-row is found by the "Remaining Time" text it exposes, so this needs Netflix in
-English). A swipe or hold does not bring up Netflix's controls: Netflix's taps wait for
+show, a hold or a sideways swipe that starts on the timeline's row or below it is
+Netflix's (the row is found by the "Remaining Time" text it exposes, so this needs
+Netflix in English). Brightness and volume swipes work from there too. The log lines
+starting with `swipe:` say where each finger landed and why one was ignored. A swipe or hold does not bring up Netflix's controls: Netflix's taps wait for
 it, and its touches are cancelled once it starts. The HUD is centred along the top
 edge. Only a full-screen player is used, so the Home screen's trailers are left alone.
 

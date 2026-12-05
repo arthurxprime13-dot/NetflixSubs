@@ -16,6 +16,24 @@ Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
 `tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
 need the patcher from their own commit).
 
+## 2026-12-05: brightness and volume swipes low on the screen
+
+Reported on `b541fd2`: brightness and volume swipes only worked on the top half of the
+screen. The log from that day does not record ignored swipes, so the whole cause is not
+established. One rule did ignore them low down: while Netflix's timeline was found,
+every swipe from about the bottom quarter was left to Netflix, up and down ones too.
+Now only sideways swipes and holds are, and every ignored finger is logged.
+
+| # | Do this | It passes if | Status |
+| --- | --- | --- | --- |
+| V1 | With Netflix's controls hidden, swipe up from near the bottom on the right | The volume rises | ⏳ |
+| V2 | The same on the left | The brightness rises | ⏳ |
+| V3 | With the controls showing, swipe up starting on the timeline's row, on the right | The volume rises and the video does not jump | ⏳ |
+| V4 | With the controls showing, drag the timeline sideways | Netflix scrubs; no swipe HUD | ⏳ |
+| V5 | Swipe up or down starting just below the middle of the screen, on both sides | Volume and brightness work | ⏳ |
+
+If any of these fails, send the debug log right away (it starts over once it is full).
+
 ## 2026-12-05: two-finger tap, menu and picture in picture
 
 Build `b541fd2`, iOS 27.0.1. All of M1–M5 and P1–P5 reported as confirmed.
@@ -87,7 +105,6 @@ Build `967c4c0`. Reported as passed "from what I could tell".
 | Zoom | Letting go near Fit in Safe Area, Fit and Fill Screen snaps, with haptics | `967c4c0` | ⏳ |
 | Crash | End of an episode rolling into the next, and resuming near the end | `570de0d` | ⏳ |
 | Gestures | Outplayer's zones: left 30 % brightness, right 30 % volume, middle nothing | `657700e` | ⏳ |
-| Gestures | A swipe or hold on the timeline's row is left to Netflix | `657700e` | ⏳ |
 | HUD | Centred along the top edge | `657700e` | ⏳ |
 | Gestures | No two-finger swipe changes the subtitle delay any more | `dcd49c3` | ⏳ |
 | Retiming | Retimed Dragon Maid E03 and E04 match Netflix | files in `retimed/` | ⏳ |
@@ -101,4 +118,4 @@ Build `967c4c0`. Reported as passed "from what I could tell".
 Send the debug log (**Share Debug Log** in the Fansub menu); for a crash, also the
 `Argo-….ips` file from Settings → Privacy & Security → Analytics & Improvements →
 Analytics Data. Useful log lines start with `zoom:`, `volume:`, `brightness bar:`,
-`timeline:`, `pip:` and `playing item is now`.
+`timeline:`, `swipe:`, `pip:` and `playing item is now`.

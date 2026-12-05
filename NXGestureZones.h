@@ -20,8 +20,9 @@ static inline NXZone nxz_vertical(double x, double width) {
 }
 
 // Netflix's timeline: while its controls show, a "Remaining Time" element sits on
-// the scrubber's row at the bottom. Swipes and holds that start from a little above
-// that row down to the bottom edge belong to Netflix.
+// the scrubber's row at the bottom. From a little above that row down to the bottom
+// edge, holds and sideways swipes belong to Netflix; brightness and volume swipes
+// start there too (nxz_swipe_on_row).
 #define NXZ_TIMELINE_REACH 44.0    // points above the element's middle
 #define NXZ_TIMELINE_LOWEST 0.55   // an element higher up than this is not the timeline's
 
@@ -32,6 +33,12 @@ static inline int nxz_on_timeline(double y, double labelMidY, double height) {
         return 0;
     }
     return y >= labelMidY - NXZ_TIMELINE_REACH;
+}
+
+// A swipe that starts on the timeline's row is ours only if it is going to be
+// brightness or volume: up or down, in a side zone. `vx`, `vy`: its velocity.
+static inline int nxz_swipe_on_row(double vx, double vy, double x, double width) {
+    return vy * vy > vx * vx && nxz_vertical(x, width) != NXZoneMiddle;
 }
 
 #endif

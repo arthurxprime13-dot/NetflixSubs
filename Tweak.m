@@ -216,6 +216,7 @@ static NSString* NXMemory(void) {
     NXHUD* _hud;
     NSArray<UIGestureRecognizer*>* _gestures;
     NSArray<UIGestureRecognizer*>* _exclusive;  // Netflix's gestures wait for these to fail
+    UIPanGestureRecognizer* _swipe;       // one finger: seek, brightness, volume
     UITapGestureRecognizer* _twoTap;      // two fingers: play / pause
     int _tapLogs;
     UIPinchGestureRecognizer* _pinch;     // zoom
@@ -313,7 +314,7 @@ static NSString* NXMemory(void) {
     CGFloat _touchX;                // where the one-finger swipe's finger first touched (window)
     NSTimeInterval _timelineTouch;  // the touch _onTimeline answers for
     BOOL _onTimeline;
-    int _timelineLogs;
+    BOOL _swipeOnRow;               // the one-finger swipe's finger landed on the timeline's row
     __weak AVPlayerItem* _seenItem;  // for the log: the item last playing
     CFTimeInterval _memoryAt;
 }
@@ -616,6 +617,7 @@ static NSString* NXMemory(void) {
         [g.view removeGestureRecognizer:g];
     }
     _gestures = nil;
+    _swipe = nil;
     _pinch = nil;
     _drag = nil;
     _playerLayer = nil;
@@ -1809,6 +1811,7 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     _drag.minimumNumberOfTouches = 2;
     _drag.maximumNumberOfTouches = 2;
 
+    _swipe = pan;
     _gestures = @[ pan, hold, _twoTap, _pinch, _drag ];
     _exclusive = @[ pan, hold ];
     for (UIGestureRecognizer* g in _gestures) {
@@ -1836,6 +1839,9 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer*)gesture {
+    if (gesture == _swipe) {
+        return [self swipeShouldBegin];
+    }
     return gesture != _drag || (!_zoom.pinching && [_zoom canDrag]);
 }
 
@@ -1843,14 +1849,45 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     if (gesture == _netflixPick) {
         return YES;
     }
+    NSString* refused = [self whyNotOnThePlayer:gesture touch:touch];
+    if (refused) {
+        if (gesture == _swipe) {
+            [self logSwipeFinger:touch note:[@"ignored, " stringByAppendingString:refused]];
+        }
+        return NO;
+    }
+    // A palm resting on the edge of the screen is not one of the two-finger tap's fingers.
+    if (gesture == _twoTap && ![self wellOnPicture:touch]) {
+        return NO;
+    }
+    // On Netflix's timeline's row the hold stays off, and the swipe may only become
+    // brightness or volume (swipeShouldBegin).
+    if (gesture == _swipe) {
+        _swipeOnRow = [self onNetflixTimeline:touch];
+        _touchX = [touch locationInView:gesture.view].x;
+        // In place before a swipe's first change, or iOS shows its pill for it.
+        if (nxz_vertical(_touchX, gesture.view.bounds.size.width) == NXZoneVolume) {
+            [self borrowVolumeViewFor:kVolumeViewTouch];
+        }
+        [self logSwipeFinger:touch note:_swipeOnRow ? @"listening (timeline's row: brightness or volume only)" : @"listening"];
+        return YES;
+    }
+    return ![_exclusive containsObject:gesture] || ![self onNetflixTimeline:touch];
+}
+
+// Why a finger is not on the player, or nil.
+- (NSString*)whyNotOnThePlayer:(UIGestureRecognizer*)gesture touch:(UITouch*)touch {
     UIView* host = _host;
-    if (!host || !_playerLayer || host.window != gesture.view || [self menuOpen]) {
-        return NO;  // (no swipes while the Fansub menu is open)
+    if (!host || !_playerLayer || host.window != gesture.view) {
+        return @"no player in this window";
+    }
+    if ([self menuOpen]) {
+        return @"the Fansub menu is open";  // (no swipes meanwhile)
     }
     // Netflix's buttons, sliders and menus (and our button) keep their touches.
     for (UIView* v = touch.view; v; v = v.superview) {
         if ([v isKindOfClass:UIControl.class] || [v isKindOfClass:UITableView.class] || v == _menu) {
-            return NO;
+            return [NSString stringWithFormat:@"on a control (%@)", NSStringFromClass(v.class)];
         }
     }
     // Something presented over the player (a menu, our picker) is not the player.
@@ -1859,29 +1896,33 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
         top = top.presentedViewController;
     }
     if (![host isDescendantOfView:top.view]) {
-        return NO;
+        return [NSString stringWithFormat:@"under a presented screen (%@)", NSStringFromClass(top.class)];
     }
     if (!CGRectContainsPoint(host.bounds, [touch locationInView:host])) {
-        return NO;
+        return [NSString stringWithFormat:@"outside the player view (%@)", NSStringFromCGRect(host.bounds)];
     }
-    // A palm resting on the edge of the screen is not one of the two-finger tap's fingers.
-    if (gesture == _twoTap && ![self wellOnPicture:touch]) {
-        return NO;
-    }
-    // The one-finger swipe and the hold stay off Netflix's timeline.
-    if ([_exclusive containsObject:gesture]) {
-        if ([self onNetflixTimeline:touch]) {
-            return NO;
-        }
-        if ([gesture isKindOfClass:UIPanGestureRecognizer.class]) {
-            _touchX = [touch locationInView:gesture.view].x;
-            // In place before a swipe's first change, or iOS shows its pill for it.
-            if (nxz_vertical(_touchX, gesture.view.bounds.size.width) == NXZoneVolume) {
-                [self borrowVolumeViewFor:kVolumeViewTouch];
-            }
-        }
-    }
-    return YES;
+    return nil;
+}
+
+// Each finger the one-finger swipe is asked about, and what came of it: a swipe that
+// does nothing can then be told apart from one that never reached the tweak.
+- (void)logSwipeFinger:(UITouch*)touch note:(NSString*)note {
+    CGPoint p = [touch locationInView:_host.window];
+    CGSize screen = _host.window.bounds.size;
+    NXLog(@"swipe: finger down at %.0f, %.0f of %.0fx%.0f on %@: %@", p.x, p.y, screen.width, screen.height,
+          NSStringFromClass(touch.view.class), note);
+}
+
+// On the timeline's row only brightness and volume may start; anything else there is
+// Netflix's (its scrubbing).
+- (BOOL)swipeShouldBegin {
+    CGPoint v = [_swipe velocityInView:_host];
+    double width = _swipe.view.bounds.size.width;
+    BOOL ours = !_swipeOnRow || nxz_swipe_on_row(v.x, v.y, _touchX, width);
+    static NSString* const zones[] = { @"middle", @"brightness", @"volume" };
+    NXLog(@"swipe: moving %.0f, %.0f pt/s from x %.0f (%@ zone)%@", v.x, v.y, _touchX, zones[nxz_vertical(_touchX, width)],
+          ours ? @"" : @": left to Netflix's timeline");
+    return ours;
 }
 
 // On the picture as it appears (zoom included), and clear of the screen's edges.
@@ -1916,10 +1957,8 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
         if (item.view.window == window && [item.text hasPrefix:@"Remaining Time"] &&
             nxz_on_timeline(p.y, CGRectGetMidY(item.frame), screen.height)) {
             _onTimeline = YES;
-            if (_timelineLogs++ < 8) {
-                NXLog(@"timeline: touch at %.0f, %.0f left to Netflix (\"%@\" at %@, screen %.0fx%.0f)", p.x, p.y, item.text,
-                      NSStringFromCGRect(item.frame), screen.width, screen.height);
-            }
+            NXLog(@"timeline: touch at %.0f, %.0f is on its row (\"%@\" at %@, screen %.0fx%.0f)", p.x, p.y, item.text,
+                  NSStringFromCGRect(item.frame), screen.width, screen.height);
             break;
         }
     }
