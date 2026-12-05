@@ -59,7 +59,7 @@ static UIColor* NXSecondary(void) {
         return nil;
     }
     self.translatesAutoresizingMaskIntoConstraints = NO;
-    _icon = [[UIImageView alloc] initWithImage:NXSymbol(symbol, 22, UIImageSymbolWeightRegular)];
+    _icon = [[UIImageView alloc] initWithImage:NXSymbol(symbol, 19, UIImageSymbolWeightRegular)];
     _icon.tintColor = UIColor.whiteColor;
     _icon.contentMode = UIViewContentModeCenter;
     _icon.translatesAutoresizingMaskIntoConstraints = NO;
@@ -67,10 +67,10 @@ static UIColor* NXSecondary(void) {
     _title = [UILabel new];
     _title.text = title;
     _title.textColor = UIColor.whiteColor;
-    _title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    _title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
     _detail = [UILabel new];
     _detail.textColor = NXSecondary();
-    _detail.font = [UIFont systemFontOfSize:13];
+    _detail.font = [UIFont systemFontOfSize:11.5];
     _detail.lineBreakMode = NSLineBreakByTruncatingMiddle;
     _detail.hidden = YES;
     UIStackView* text = [[UIStackView alloc] initWithArrangedSubviews:@[ _title, _detail ]];
@@ -88,15 +88,15 @@ static UIColor* NXSecondary(void) {
     UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:parts];
     row.translatesAutoresizingMaskIntoConstraints = NO;
     row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 14;
+    row.spacing = 12;
     [self addSubview:row];
     [NSLayoutConstraint activateConstraints:@[
         [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:5],
-        [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-5],
-        [self.heightAnchor constraintGreaterThanOrEqualToConstant:50],
-        [_icon.widthAnchor constraintEqualToConstant:30],
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:4],
+        [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-4],
+        [self.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        [_icon.widthAnchor constraintEqualToConstant:26],
     ]];
     return self;
 }
@@ -130,9 +130,13 @@ static UIColor* NXSecondary(void) {
     UISwitch* _statsSwitch;
     UISwitch* _qualitySwitch;
     UILabel* _delayValue;
+    BOOL _collapsed;             // drawn into its button, for opening and closing
+    CGRect _source;
 }
 
-static const CGFloat kPadding = 24;
+static const CGFloat kPadding = 20;
+static const CGFloat kCorner = 30;
+static const CGFloat kTop = 13, kBottom = 8;  // above the first row and below the last
 static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -143,7 +147,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.layer.shadowColor = UIColor.blackColor.CGColor;
     self.layer.shadowOpacity = 0.25;
-    self.layer.shadowRadius = 24;
+    self.layer.shadowRadius = 22;
     self.layer.shadowOffset = CGSizeMake(0, 8);
 
     UIVisualEffect* glass = NXGlassEffect();
@@ -152,14 +156,12 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
         _glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.78];  // no blur: no colour boost
     }
     _glass.frame = self.bounds;
-    _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _glass.layer.cornerRadius = 34;
+    _glass.layer.cornerRadius = kCorner;
     _glass.layer.cornerCurve = kCACornerCurveContinuous;
     _glass.clipsToBounds = YES;
     [self addSubview:_glass];
 
     _scroll = [[UIScrollView alloc] initWithFrame:self.bounds];
-    _scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _scroll.showsVerticalScrollIndicator = NO;
     _scroll.alwaysBounceVertical = NO;
     _scroll.delaysContentTouches = NO;  // rows react at once
@@ -174,8 +176,8 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     [NSLayoutConstraint activateConstraints:@[
         [_stack.leadingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.leadingAnchor constant:kPadding],
         [_stack.trailingAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.trailingAnchor constant:-kPadding],
-        [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:16],
-        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-10],
+        [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:kTop],
+        [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-kBottom],
         [_stack.widthAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.widthAnchor constant:-2 * kPadding],
     ]];
 
@@ -199,7 +201,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     _folderAccessory = [UIButton buttonWithType:UIButtonTypeSystem];
     _folderAccessory.tintColor = NXSecondary();
     [_folderAccessory setTitleColor:NXSecondary() forState:UIControlStateNormal];
-    _folderAccessory.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    _folderAccessory.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
     [_folderAccessory addTarget:self action:@selector(folderAccessoryTapped) forControlEvents:UIControlEventTouchUpInside];
     _folder = [[NXMenuRow alloc] initWithSymbol:@"folder" title:@"Episode Folder" accessory:_folderAccessory];
     _folder.detail.hidden = NO;
@@ -210,16 +212,16 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     [self addSection:@"Timing"];
     _delayValue = [UILabel new];
     _delayValue.textColor = UIColor.whiteColor;
-    _delayValue.font = [UIFont monospacedDigitSystemFontOfSize:17 weight:UIFontWeightMedium];
+    _delayValue.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightMedium];
     _delayValue.textAlignment = NSTextAlignmentCenter;
     _delayValue.userInteractionEnabled = YES;
     [_delayValue addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(resetDelay)]];
-    [_delayValue.widthAnchor constraintGreaterThanOrEqualToConstant:70].active = YES;
+    [_delayValue.widthAnchor constraintGreaterThanOrEqualToConstant:62].active = YES;
     UIStackView* stepper = [[UIStackView alloc] initWithArrangedSubviews:@[
         [self stepButton:@"minus" step:-1], _delayValue, [self stepButton:@"plus" step:1]
     ]];
     stepper.alignment = UIStackViewAlignmentCenter;
-    stepper.spacing = 6;
+    stepper.spacing = 5;
     _delayRow = [[NXMenuRow alloc] initWithSymbol:@"timer" title:@"Delay" accessory:stepper];
     _delayRow.detail.text = @"Tap to reset · hold − / + to repeat";
     _delayRow.detail.hidden = NO;
@@ -228,7 +230,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     _matchAccessory = [UIButton buttonWithType:UIButtonTypeSystem];
     _matchAccessory.tintColor = NXSecondary();
     [_matchAccessory setTitleColor:NXSecondary() forState:UIControlStateNormal];
-    _matchAccessory.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    _matchAccessory.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
     _matchAccessory.userInteractionEnabled = NO;  // the whole row is the button
     _matchRow = [[NXMenuRow alloc] initWithSymbol:@"waveform" title:@"Match Netflix Timing" accessory:_matchAccessory];
     _matchRow.detail.hidden = NO;
@@ -278,8 +280,30 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _glass.frame = self.bounds;
-    _scroll.frame = _glass.contentView.bounds;
+    [self shape];
+}
+
+// The glass covers the menu, or just its button while collapsed. The rows keep their
+// full size and place either way, so nothing reflows while the glass moves over them.
+- (void)shape {
+    CGRect glass = _collapsed ? _source : self.bounds;
+    _glass.frame = glass;
+    _glass.layer.cornerRadius = _collapsed ? MIN(glass.size.width, glass.size.height) / 2 : kCorner;
+    _scroll.frame = CGRectMake(-glass.origin.x, -glass.origin.y, self.bounds.size.width, self.bounds.size.height);
+    _scroll.alpha = _collapsed ? 0 : 1;
+}
+
+- (void)collapseInto:(CGRect)source {
+    _collapsed = YES;
+    _source = source;
+    [self shape];
+    [_glass layoutIfNeeded];
+}
+
+- (void)expand {
+    _collapsed = NO;
+    [self shape];
+    [_glass layoutIfNeeded];
 }
 
 // A section heading followed by a thin rule to the right edge.
@@ -287,23 +311,23 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     UILabel* label = [UILabel new];
     label.text = name;
     label.textColor = UIColor.whiteColor;
-    label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
     [label setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIView* rule = [UIView new];
     rule.backgroundColor = [UIColor colorWithWhite:1 alpha:0.18];
     [rule.heightAnchor constraintEqualToConstant:1].active = YES;
     UIStackView* header = [[UIStackView alloc] initWithArrangedSubviews:@[ label, rule ]];
     header.alignment = UIStackViewAlignmentCenter;
-    header.spacing = 14;
+    header.spacing = 12;
     if (_stack.arrangedSubviews.count) {
-        [_stack setCustomSpacing:12 afterView:_stack.arrangedSubviews.lastObject];
+        [_stack setCustomSpacing:10 afterView:_stack.arrangedSubviews.lastObject];
     }
     [_stack addArrangedSubview:header];
     [_stack setCustomSpacing:2 afterView:header];
 }
 
 - (UIImageView*)chevron {
-    UIImageView* v = [[UIImageView alloc] initWithImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold)];
+    UIImageView* v = [[UIImageView alloc] initWithImage:NXSymbol(@"chevron.right", 12.5, UIImageSymbolWeightSemibold)];
     v.tintColor = NXSecondary();
     v.contentMode = UIViewContentModeCenter;
     return v;
@@ -311,13 +335,13 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
 
 - (UIButton*)stepButton:(NSString*)symbol step:(double)step {
     UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setImage:NXSymbol(symbol, 17, UIImageSymbolWeightMedium) forState:UIControlStateNormal];
+    [b setImage:NXSymbol(symbol, 15, UIImageSymbolWeightMedium) forState:UIControlStateNormal];
     b.tintColor = UIColor.whiteColor;
     b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
-    b.layer.cornerRadius = 20;
+    b.layer.cornerRadius = 17.5;
     [NSLayoutConstraint activateConstraints:@[
-        [b.widthAnchor constraintEqualToConstant:40],
-        [b.heightAnchor constraintEqualToConstant:40],
+        [b.widthAnchor constraintEqualToConstant:35],
+        [b.heightAnchor constraintEqualToConstant:35],
     ]];
     b.tag = step > 0 ? 1 : -1;
     [b addTarget:self action:@selector(startRepeat:) forControlEvents:UIControlEventTouchDown];
@@ -330,7 +354,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     CGSize fit = [_stack systemLayoutSizeFittingSize:CGSizeMake(width - 2 * kPadding, UILayoutFittingCompressedSize.height)
                        withHorizontalFittingPriority:UILayoutPriorityRequired
                              verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat height = fit.height + 16 + 10;
+    CGFloat height = fit.height + kTop + kBottom;
     _scroll.alwaysBounceVertical = height > maxHeight;
     return CGSizeMake(width, MIN(height, maxHeight));
 }
@@ -358,7 +382,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
         [_folderAccessory setTitleColor:_confirmingStop ? UIColor.systemRedColor : NXSecondary() forState:UIControlStateNormal];
     } else {
         [_folderAccessory setTitle:nil forState:UIControlStateNormal];
-        [_folderAccessory setImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
+        [_folderAccessory setImage:NXSymbol(@"chevron.right", 12.5, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
     }
     _delayValue.text = [NSString stringWithFormat:@"%+.2f s", self.delay];
     _alignRow.enabled = has;
@@ -370,7 +394,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
         [_matchAccessory setTitle:@"Stop" forState:UIControlStateNormal];
     } else {
         [_matchAccessory setTitle:nil forState:UIControlStateNormal];
-        [_matchAccessory setImage:NXSymbol(@"chevron.right", 14, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
+        [_matchAccessory setImage:NXSymbol(@"chevron.right", 12.5, UIImageSymbolWeightSemibold) forState:UIControlStateNormal];
     }
     _statsSwitch.on = self.statsOn;
     _qualitySwitch.on = self.fullQualityOn;
@@ -465,15 +489,15 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
 }
 - (UIButton*)frameButton:(NSString*)symbol fallback:(NSString*)fallback count:(NSInteger)count {
     UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIImage* image = NXSymbol(symbol, 17, UIImageSymbolWeightMedium) ?: NXSymbol(fallback, 17, UIImageSymbolWeightMedium);
+    UIImage* image = NXSymbol(symbol, 15, UIImageSymbolWeightMedium) ?: NXSymbol(fallback, 15, UIImageSymbolWeightMedium);
     [b setImage:image forState:UIControlStateNormal];
     b.tintColor = UIColor.whiteColor;
     b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
-    b.layer.cornerRadius = 20;
+    b.layer.cornerRadius = 17.5;
     b.tag = count;
     [NSLayoutConstraint activateConstraints:@[
-        [b.widthAnchor constraintEqualToConstant:40],
-        [b.heightAnchor constraintEqualToConstant:40],
+        [b.widthAnchor constraintEqualToConstant:35],
+        [b.heightAnchor constraintEqualToConstant:35],
     ]];
     [b addTarget:self action:@selector(stepFrame:) forControlEvents:UIControlEventTouchUpInside];
     return b;

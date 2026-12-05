@@ -72,6 +72,7 @@ Help ─────────────────────────
   since a title's streams may already have been filtered. Uses more data.
 - While the fansub is on, Netflix's own subtitles are switched off in the player
   (AVFoundation) and come back when it is switched off.
+- The menu grows out of its button and shrinks back into it, like iOS's own menus.
 - While the menu is open Netflix's controls are hidden (the picture and subtitles stay).
   Tap outside the menu to close it. Swipes on the player are off while it is open.
 
@@ -86,7 +87,6 @@ Liquid Glass as the menu.
 | Swipe up / down, right 30 % | Volume (tick every 1 %) |
 | Swipe up / down, left 30 % | Brightness (tick every 1 %) |
 | Tap and hold | 2× speed while held |
-| Two-finger tap | Play / pause (haptic only) |
 | Pinch | Zoom, with Outplayer's levels (below) |
 | Two-finger swipe | Move a picture zoomed past the screen's edges |
 

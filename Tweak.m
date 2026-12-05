@@ -14,7 +14,6 @@
 //        swipe up / down, right 30 %   volume (Outplayer's zones)
 //        swipe up / down, left 30 %    brightness
 //        tap and hold                  2x speed while held
-//        two-finger tap                play / pause
 //        pinch                         zoom, with Outplayer's levels
 //        two-finger swipe              move a picture zoomed past the screen
 //    - with haptics for all of the above. The side buttons keep iOS's volume pill.
@@ -235,6 +234,9 @@ static NSString* NXMemory(void) {
     NXMenu* _menu;
     UIWindow* _menuWindow;                // the menu's own window, above Netflix's: Netflix's
                                           // gestures never see its touches; a tap outside closes it
+    CGRect _menuSource;                   // where the menu grows from and shrinks to (window)
+    NSUInteger _menuTurn;                 // counts openings and closings
+    BOOL _menuClosing;
     __weak UIView* _topAnchor;            // a Netflix top-bar button found by its label
     __weak UIView* _menuButtonMirror;     // the Netflix view whose fade our button copies
     __weak UIView* _menuButtonMirrorStop; // ...counting its opacity up to this view
@@ -1786,16 +1788,13 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     UILongPressGestureRecognizer* hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(held:)];
     hold.minimumPressDuration = 0.5;
 
-    UITapGestureRecognizer* twoTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(twoFingerTapped:)];
-    twoTap.numberOfTouchesRequired = 2;
-
     _pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinched:)];
 
     _drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)];
     _drag.minimumNumberOfTouches = 2;
     _drag.maximumNumberOfTouches = 2;
 
-    _gestures = @[ pan, hold, twoTap, _pinch, _drag ];
+    _gestures = @[ pan, hold, _pinch, _drag ];
     _exclusive = @[ pan, hold ];
     for (UIGestureRecognizer* g in _gestures) {
         g.delegate = self;
@@ -2179,16 +2178,6 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     }
 }
 
-- (void)twoFingerTapped:(UITapGestureRecognizer*)tap {
-    AVPlayer* player = self.player;
-    [NXHaptics bump];
-    if (player.rate > 0) {
-        [player pause];
-    } else {
-        [player play];
-    }
-}
-
 - (void)showDelayHUD:(BOOL)hold {
     [_hud showTitle:[NSString stringWithFormat:@"%+.2f s", _delay]
               image:@"captions.bubble.fill"
@@ -2447,7 +2436,7 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
 }
 
 - (void)menuButtonTapped {
-    if ([self menuOpen] && _menu.alpha > 0.5) {
+    if ([self menuOpen] && !_menuClosing) {
         [self closeMenuAnimated:YES];
         return;
     }
@@ -2462,6 +2451,8 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
         _menu.actions = self;
     }
     [self refreshPanel];
+    // (Read before Netflix's controls, and our button among them, are hidden.)
+    CGRect button = _menuButton.window == window ? [_menuButton convertRect:_menuButton.bounds toView:window] : CGRectNull;
     [self hideNetflixControls];
     if (!_menuWindow || _menuWindow.windowScene != scene) {
         _menuWindow.hidden = YES;
@@ -2491,26 +2482,33 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
     }
     CGFloat top = MAX(safe.top, 12);
     CGFloat maxHeight = bounds.height - top - MAX(safe.bottom, 12);
-    CGFloat width = MIN(420, bounds.width - 32);
+    CGFloat width = MIN(372, bounds.width - 32);
     CGSize size = [_menu sizeForWidth:width maxHeight:maxHeight];
-    [_menu.layer removeAllAnimations];
-    _menu.transform = CGAffineTransformIdentity;
-    _menu.layer.anchorPoint = CGPointMake(1, 0);
-    _menu.frame = CGRectMake(right - size.width, top, size.width, size.height);
-    if (_menu.superview != root) {
-        [root addSubview:_menu];
-    }
-    _menu.alpha = 0;
-    _menu.transform = CGAffineTransformMakeScale(0.9, 0.9);
-    [UIView animateWithDuration:0.35
+    CGPoint from = CGRectIsNull(button) ? CGPointMake(right - 34, top + 22)
+                                        : CGPointMake(CGRectGetMidX(button), CGRectGetMidY(button));
+    _menuSource = CGRectMake(from.x - 22, from.y - 22, 44, 44);
+    _menuTurn++;
+    _menuClosing = NO;
+    _menuWindow.userInteractionEnabled = YES;
+    // It grows out of the button: first laid out whole, then drawn into the button.
+    [UIView performWithoutAnimation:^{
+        [self->_menu.layer removeAllAnimations];
+        self->_menu.frame = CGRectMake(right - size.width, top, size.width, size.height);
+        if (self->_menu.superview != root) {
+            [root addSubview:self->_menu];
+        }
+        [self->_menu expand];
+        [self->_menu layoutIfNeeded];
+        [self->_menu collapseInto:CGRectOffset(self->_menuSource, -(right - size.width), -top)];
+        self->_menu.alpha = 0;
+    }];
+    [UIView animateWithDuration:0.12 animations:^{ self->_menu.alpha = 1; }];
+    [UIView animateWithDuration:0.45
                           delay:0
-         usingSpringWithDamping:0.85
-          initialSpringVelocity:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-                         self->_menu.alpha = 1;
-                         self->_menu.transform = CGAffineTransformIdentity;
-                     }
+         usingSpringWithDamping:0.76
+          initialSpringVelocity:0.4
+                        options:UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ [self->_menu expand]; }
                      completion:nil];
 }
 
@@ -2557,22 +2555,33 @@ static CGFloat NXOpacity(UIView* view, UIView* stop) {
     if (!menuWindow || menuWindow.hidden) {
         return;
     }
+    if (animated && _menuClosing) {
+        return;
+    }
     [self showNetflixControls];
+    NSUInteger turn = ++_menuTurn;
     if (!animated) {
+        _menuClosing = NO;
         [menu.layer removeAllAnimations];
         menu.alpha = 0;
         menuWindow.hidden = YES;
         return;
     }
-    [UIView animateWithDuration:0.2
-        animations:^{
-            menu.alpha = 0;
-            menu.transform = CGAffineTransformMakeScale(0.94, 0.94);
-        }
+    // Back into the button, gone as it gets there. Netflix has its touches at once.
+    _menuClosing = YES;
+    menuWindow.userInteractionEnabled = NO;
+    CGRect source = CGRectOffset(_menuSource, -menu.frame.origin.x, -menu.frame.origin.y);
+    [UIView animateWithDuration:0.12 delay:0.2 options:0 animations:^{ menu.alpha = 0; } completion:nil];
+    [UIView animateWithDuration:0.32
+        delay:0
+        usingSpringWithDamping:1
+        initialSpringVelocity:0
+        options:UIViewAnimationOptionBeginFromCurrentState
+        animations:^{ [menu collapseInto:source]; }
         completion:^(BOOL finished) {
-            if (menu.alpha < 0.01) {  // not reopened meanwhile
+            if (turn == self->_menuTurn) {  // not reopened meanwhile
+                self->_menuClosing = NO;
                 menuWindow.hidden = YES;
-                menu.transform = CGAffineTransformIdentity;
             }
         }];
 }

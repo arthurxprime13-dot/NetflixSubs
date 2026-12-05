@@ -53,4 +53,10 @@ UIVisualEffect* NXGlassEffect(void);
 
 // The menu's size for a width, no taller than maxHeight (it scrolls beyond that).
 - (CGSize)sizeForWidth:(CGFloat)width maxHeight:(CGFloat)maxHeight;
+
+// For opening and closing like iOS's own menus, which grow out of their button: the
+// glass is drawn into `source` (in the menu's coordinates) with the rows faded out,
+// or back to the whole menu. Animate by calling these in an animation block.
+- (void)collapseInto:(CGRect)source;
+- (void)expand;
 @end
