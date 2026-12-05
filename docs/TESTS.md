@@ -9,7 +9,8 @@ from the device; a passing GitHub build is not a test result.
 
 | File | Build |
 | --- | --- |
-| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_pip-working.ipa` | `b541fd2`: newest and confirmed |
+| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_swipe-fix.ipa` | `5788606`: newest; V1–V5 below not reported yet |
+| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_pip-working.ipa` | `b541fd2`: last confirmed |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-05_brightness.ipa` | `8d1c178`: replaced |
 
 Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
