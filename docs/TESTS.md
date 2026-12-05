@@ -5,43 +5,40 @@ from the device; a passing GitHub build is not a test result.
 
 **Status:** ✅ passed · ❌ failed · ⏳ not reported yet
 
-## To test next
+## Build files
 
-The `two-finger-pip3` build, 2026-12-05. Answer with the numbers, for example
-"M1 yes, M2 no".
+| File | Build |
+| --- | --- |
+| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_pip-working.ipa` | `b541fd2`: newest and confirmed |
+| `Netflix_26.7.0_NXSubs_OLD_2026-12-05_brightness.ipa` | `8d1c178`: replaced |
+
+Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
+`tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
+need the patcher from their own commit).
+
+## 2026-12-05: two-finger tap, menu and picture in picture
+
+Build `b541fd2`, iOS 27.0.1. All of M1–M5 and P1–P5 reported as confirmed.
 
 ### Two-finger tap and menu
 
 | # | Do this | It passes if | Status |
 | --- | --- | --- | --- |
-| M1 | Tap the middle of the video with two fingers | It pauses, and the same again plays | ⏳ |
-| M2 | Reach in as you usually do, palm touching the screen's edge | Netflix's controls show and nothing pauses | ⏳ |
-| M3 | Open and close the Fansub menu | It grows out of its button and shrinks back into it | ⏳ |
-| M4 | Look at the smaller menu | Easy to read and tap; scrolls if needed | ⏳ |
-| M5 | Open and close the menu quickly several times | It never gets stuck or half drawn | ⏳ |
+| M1 | Tap the middle of the video with two fingers | It pauses, and the same again plays | ✅ |
+| M2 | Reach in as you usually do, palm touching the screen's edge | Netflix's controls show and nothing pauses | ✅ |
+| M3 | Open and close the Fansub menu | It grows out of its button and shrinks back into it | ✅ |
+| M4 | Look at the smaller menu | Easy to read and tap; scrolls if needed | ✅ |
+| M5 | Open and close the menu quickly several times | It never gets stuck or half drawn | ✅ |
 
-### Fansub in picture in picture (third try)
+### Fansub in picture in picture (third try: works)
 
 | # | Do this | It passes if | Status |
 | --- | --- | --- | --- |
-| P1 | Fansub on, start picture in picture | The fansub shows in the floating window | ⏳ |
-| P2 | Pause, resume and skip while floating | The lines stay in time | ⏳ |
-| P3 | Watch while floating | Netflix's own subtitles do not show as well | ⏳ |
-| P4 | Return to the app | The fansub is over the full-screen player again | ⏳ |
-| P5 | Make the floating window larger and smaller | The subtitles resize with the picture | ⏳ |
-
-Afterwards send the debug log (**Share Debug Log** in the Fansub menu), pass or fail.
-
-## Build files
-
-| File | Build |
-| --- | --- |
-| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_two-finger-pip3.ipa` | `b541fd2`, newest: two-finger tap back and edge-safe, third picture in picture try, menu animation |
-| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_brightness.ipa` | `8d1c178`: brightness bar removal passed, picture in picture failed |
-
-Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
-`tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
-need the patcher from their own commit).
+| P1 | Fansub on, start picture in picture | The fansub shows in the floating window | ✅ |
+| P2 | Pause, resume and skip while floating | The lines stay in time | ✅ |
+| P3 | Watch while floating | Netflix's own subtitles do not show as well | ✅ |
+| P4 | Return to the app | The fansub is over the full-screen player again | ✅ |
+| P5 | Make the floating window larger and smaller | The subtitles resize with the picture | ✅ |
 
 ## 2026-12-05: second try at picture in picture
 

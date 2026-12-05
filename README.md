@@ -109,11 +109,11 @@ only around a swipe, and any invisible one of Netflix's is hidden while the play
 Netflix's own brightness bar is removed (the left swipe replaces it): its view
 (`NFUISystemBrightnessViewRefresh`) is given an empty mask and takes no touches.
 
-**Picture in picture** (experimental, not working yet on a device): iOS's floating window shows
+**Picture in picture** (confirmed on iOS 27.0.1; relies on private iOS windows): iOS's floating window shows
 the video only, so while it runs the fansub is drawn into the window iOS keeps for it
 inside the app. Older iOS calls it `PGHostedWindow`; on iOS 27.0.1 the log showed no
 window of that class, but a plain one shaped like the video that only the internal
-window list holds, and that is used now (not yet confirmed on a device). If another episode
+window list holds, and that is used. If another episode
 starts while floating, no fansub is shown until it is opened in the app again. Log
 lines start with `pip:`.
 
