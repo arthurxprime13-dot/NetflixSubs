@@ -14,6 +14,7 @@
 //        swipe up / down, right 30 %   volume (Outplayer's zones)
 //        swipe up / down, left 30 %    brightness
 //        tap and hold                  2x speed while held
+//        two-finger tap                play / pause (fingers well on the picture)
 //        pinch                         zoom, with Outplayer's levels
 //        two-finger swipe              move a picture zoomed past the screen
 //    - with haptics for all of the above. The side buttons keep iOS's volume pill.
@@ -45,6 +46,8 @@
 #import "NXTimingProbe.h"
 
 static const NSTimeInterval kScanInterval = 0.5;
+// The two-finger tap ignores a touch this near an edge (a share of the screen's side).
+static const CGFloat kTapEdge = 0.1;
 static const double kSeekSpanMax = 180;  // seconds for a swipe across the whole screen
 static const NSTimeInterval kPreviewInterval = 0.15;
 static const CGFloat kMaxRenderScale = 2;
@@ -213,6 +216,8 @@ static NSString* NXMemory(void) {
     NXHUD* _hud;
     NSArray<UIGestureRecognizer*>* _gestures;
     NSArray<UIGestureRecognizer*>* _exclusive;  // Netflix's gestures wait for these to fail
+    UITapGestureRecognizer* _twoTap;      // two fingers: play / pause
+    int _tapLogs;
     UIPinchGestureRecognizer* _pinch;     // zoom
     UIPanGestureRecognizer* _drag;        // two fingers: moves a zoomed picture
     NXZoom* _zoom;
@@ -1309,7 +1314,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
     if (!_pipTimer) {
         [self startPiP:active];
     } else if (!_pipWindow) {
-        _pipWindow = NXPiPWindow();
+        _pipWindow = NXPiPWindow([self pipVideoSize:active]);
         if (_pipWindow) {
             NXLog(@"pip: floating window found late; %@", NXPiPDescribe(active));
         } else if (_pipLookAgainAt > 0 && CACurrentMediaTime() >= _pipLookAgainAt) {
@@ -1322,8 +1327,12 @@ static UIView* NXControllerViewHolding(UIView* view) {
     }
 }
 
+- (CGSize)pipVideoSize:(AVPictureInPictureController*)controller {
+    return (controller.playerLayer.player ?: self.player).currentItem.presentationSize;
+}
+
 - (void)startPiP:(AVPictureInPictureController*)controller {
-    _pipWindow = NXPiPWindow();
+    _pipWindow = NXPiPWindow([self pipVideoSize:controller]);
     _pipItem = (controller.playerLayer.player ?: self.player).currentItem;
     _pipFrames = 0;
     _pipLookAgainAt = CACurrentMediaTime() + 3;
@@ -1333,7 +1342,10 @@ static UIView* NXControllerViewHolding(UIView* view) {
     _pipTimer = [NSTimer timerWithTimeInterval:1.0 / 60 target:self selector:@selector(drawPiP) userInfo:nil repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:_pipTimer forMode:NSRunLoopCommonModes];
     _subtitleLayer.contents = nil;
-    NXLog(@"pip: on, floating window %@, fansub %@, item %p; %@", _pipWindow ? @"found" : @"NOT found",
+    NXLog(@"pip: on, floating window %@, fansub %@, item %p; %@",
+          _pipWindow ? [NSString stringWithFormat:@"found (%@ %@)", NSStringFromClass(_pipWindow.class),
+                                                   NSStringFromCGRect(_pipWindow.bounds)]
+                     : @"NOT found",
           [self trackOn] ? @"on" : @"off", _pipItem, NXPiPDescribe(controller));
 }
 
@@ -1788,13 +1800,16 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     UILongPressGestureRecognizer* hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(held:)];
     hold.minimumPressDuration = 0.5;
 
+    _twoTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(twoFingerTapped:)];
+    _twoTap.numberOfTouchesRequired = 2;
+
     _pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinched:)];
 
     _drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)];
     _drag.minimumNumberOfTouches = 2;
     _drag.maximumNumberOfTouches = 2;
 
-    _gestures = @[ pan, hold, _pinch, _drag ];
+    _gestures = @[ pan, hold, _twoTap, _pinch, _drag ];
     _exclusive = @[ pan, hold ];
     for (UIGestureRecognizer* g in _gestures) {
         g.delegate = self;
@@ -1849,6 +1864,10 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
     if (!CGRectContainsPoint(host.bounds, [touch locationInView:host])) {
         return NO;
     }
+    // A palm resting on the edge of the screen is not one of the two-finger tap's fingers.
+    if (gesture == _twoTap && ![self wellOnPicture:touch]) {
+        return NO;
+    }
     // The one-finger swipe and the hold stay off Netflix's timeline.
     if ([_exclusive containsObject:gesture]) {
         if ([self onNetflixTimeline:touch]) {
@@ -1863,6 +1882,20 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
         }
     }
     return YES;
+}
+
+// On the picture as it appears (zoom included), and clear of the screen's edges.
+- (BOOL)wellOnPicture:(UITouch*)touch {
+    UIView* host = _host;
+    AVPlayerLayer* playerLayer = _playerLayer;
+    CGRect video = playerLayer.videoRect;
+    if (CGRectIsEmpty(video)) {
+        video = playerLayer.bounds;
+    }
+    CGRect picture = [_zoom shown:NXUnzoomed(video, playerLayer, host.layer)];
+    CGRect middle = CGRectInset(host.bounds, host.bounds.size.width * kTapEdge, host.bounds.size.height * kTapEdge);
+    CGPoint p = [touch locationInView:host];
+    return CGRectContainsPoint(middle, p) && CGRectContainsPoint(picture, p);
 }
 
 // Netflix draws its timeline in SwiftUI (no UIControl to stop at), so it is found by
@@ -2175,6 +2208,21 @@ static BOOL NXNamesMatch(NSString* a, NSString* b) {
         player.rate = _rateBeforeHold > 0 ? _rateBeforeHold : 0;
         [NXHaptics bump];
         [_hud hideSoon];
+    }
+}
+
+- (void)twoFingerTapped:(UITapGestureRecognizer*)tap {
+    AVPlayer* player = self.player;
+    [NXHaptics bump];
+    BOOL playing = player.rate > 0;
+    if (playing) {
+        [player pause];
+    } else {
+        [player play];
+    }
+    if (_tapLogs++ < 20 && tap.numberOfTouches >= 2) {
+        CGPoint a = [tap locationOfTouch:0 inView:_host], b = [tap locationOfTouch:1 inView:_host];
+        NXLog(@"tap: two fingers at %.0f, %.0f and %.0f, %.0f: %@", a.x, a.y, b.x, b.y, playing ? @"pause" : @"play");
     }
 }
 

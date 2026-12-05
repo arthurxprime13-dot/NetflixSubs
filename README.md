@@ -87,6 +87,7 @@ Liquid Glass as the menu.
 | Swipe up / down, right 30 % | Volume (tick every 1 %) |
 | Swipe up / down, left 30 % | Brightness (tick every 1 %) |
 | Tap and hold | 2× speed while held |
+| Two-finger tap | Play / pause; both fingers on the picture, away from the screen's edges |
 | Pinch | Zoom, with Outplayer's levels (below) |
 | Two-finger swipe | Move a picture zoomed past the screen's edges |
 
@@ -108,11 +109,11 @@ only around a swipe, and any invisible one of Netflix's is hidden while the play
 Netflix's own brightness bar is removed (the left swipe replaces it): its view
 (`NFUISystemBrightnessViewRefresh`) is given an empty mask and takes no touches.
 
-**Picture in picture** (experimental, not working yet): iOS's floating window shows
+**Picture in picture** (experimental, not working yet on a device): iOS's floating window shows
 the video only, so while it runs the fansub is drawn into the window iOS keeps for it
-inside the app (`PGHostedWindow`, a private class). On iOS 27.0.1 no such window was
-in the app's usual window lists, so nothing showed; iOS's internal window list is now
-searched too (not yet confirmed on a device). If another episode
+inside the app. Older iOS calls it `PGHostedWindow`; on iOS 27.0.1 the log showed no
+window of that class, but a plain one shaped like the video that only the internal
+window list holds, and that is used now (not yet confirmed on a device). If another episode
 starts while floating, no fansub is shown until it is opened in the app again. Log
 lines start with `pip:`.
 

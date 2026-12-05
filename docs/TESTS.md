@@ -5,44 +5,54 @@ from the device; a passing GitHub build is not a test result.
 
 **Status:** ✅ passed · ❌ failed · ⏳ not reported yet
 
+## To test next
+
+The `two-finger-pip3` build, 2026-12-05. Answer with the numbers, for example
+"M1 yes, M2 no".
+
+### Two-finger tap and menu
+
+| # | Do this | It passes if | Status |
+| --- | --- | --- | --- |
+| M1 | Tap the middle of the video with two fingers | It pauses, and the same again plays | ⏳ |
+| M2 | Reach in as you usually do, palm touching the screen's edge | Netflix's controls show and nothing pauses | ⏳ |
+| M3 | Open and close the Fansub menu | It grows out of its button and shrinks back into it | ⏳ |
+| M4 | Look at the smaller menu | Easy to read and tap; scrolls if needed | ⏳ |
+| M5 | Open and close the menu quickly several times | It never gets stuck or half drawn | ⏳ |
+
+### Fansub in picture in picture (third try)
+
+| # | Do this | It passes if | Status |
+| --- | --- | --- | --- |
+| P1 | Fansub on, start picture in picture | The fansub shows in the floating window | ⏳ |
+| P2 | Pause, resume and skip while floating | The lines stay in time | ⏳ |
+| P3 | Watch while floating | Netflix's own subtitles do not show as well | ⏳ |
+| P4 | Return to the app | The fansub is over the full-screen player again | ⏳ |
+| P5 | Make the floating window larger and smaller | The subtitles resize with the picture | ⏳ |
+
+Afterwards send the debug log (**Share Debug Log** in the Fansub menu), pass or fail.
+
 ## Build files
 
 | File | Build |
 | --- | --- |
-| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_menu-animation.ipa` | newest: menu animation, smaller menu, no two-finger tap, second picture in picture try |
-| `Netflix_26.7.0_NXSubs_OLD_2026-12-05_pip-test2.ipa` | `977f876`: replaced by the newest one |
-| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_brightness.ipa` | `8d1c178`: brightness bar removal passed, picture in picture failed |
+| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_two-finger-pip3.ipa` | newest: two-finger tap back and edge-safe, third picture in picture try, menu animation |
+| `Netflix_26.7.0_NXSubs_OLD_2026-12-05_menu-animation.ipa` | `2daecf3`: replaced by the newest one |
+| `Netflix_26.7.0_NXSubs_OLD_2026-12-05_pip-test2.ipa` | `977f876`: replaced |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-05_zoom.ipa` | `967c4c0`: zoom and side buttons passed |
+| `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_brightness.ipa` | `8d1c178`: brightness bar removal passed, picture in picture failed |
 
 Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
 `tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
 need the patcher from their own commit).
 
-## To test next: menu and two-finger tap
+## 2026-12-05: second try at picture in picture
 
-The `menu-animation` build, 2026-12-05. Reported before it: a palm at the screen's edge
-paused the episode when reaching in to show Netflix's controls.
-
-| # | Test | Status | Notes |
-| --- | --- | --- | --- |
-| M1 | Reach in as before, palm touching the edge: the controls show and nothing pauses | ⏳ | If it still pauses, Netflix's own button is catching a second contact. |
-| M2 | A deliberate two-finger tap no longer plays or pauses | ⏳ | |
-| M3 | The Fansub menu grows out of its button and shrinks back into it | ⏳ | |
-| M4 | The smaller menu: everything readable and easy to tap; scrolls if needed | ⏳ | |
-| M5 | Open and close quickly several times: no stuck or half-drawn menu | ⏳ | |
-
-## To test next: fansub in picture in picture (experimental)
-
-Second try, in the `pip-test2` build and newer. The fix relies on a private iOS window; it may
-not exist on iOS 27. Whatever happens, send the debug log afterwards.
+Build `977f876` or `2daecf3`, iOS 27.0.1.
 
 | # | Test | Status | Notes |
 | --- | --- | --- | --- |
-| P1 | Fansub on, start picture in picture (button and by going Home): the fansub shows in the floating window | ⏳ | |
-| P2 | The lines stay in time while floating, also after pause, resume and skip | ⏳ | |
-| P3 | Netflix's own subtitles do not show at the same time | ⏳ | |
-| P4 | Back in the app the fansub is over the full-screen player again | ⏳ | |
-| P5 | Making the floating window larger or smaller resizes the subtitles with the picture, as in Outplayer | ⏳ | |
+| P1 | Fansub on, start picture in picture: the fansub shows in the floating window | ❌ | From the log: `floating window NOT found`. It listed an unnamed 198 × 111 window, shaped like the video, that the third try uses. |
 
 ## 2026-12-05: first try at picture in picture
 

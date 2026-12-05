@@ -56,9 +56,9 @@ static NSArray<UIWindow*>* NXInternalWindows(void) {
     return [windows isKindOfClass:NSArray.class] ? windows : @[];
 }
 
-// Every window there is to be found, with or without a scene.
-static NSArray<UIWindow*>* NXAllWindows(void) {
-    NSMutableArray<UIWindow*>* windows = [NSMutableArray arrayWithArray:NXInternalWindows()];
+// The windows the app's usual lists hold, with or without a scene.
+static NSArray<UIWindow*>* NXUsualWindows(void) {
+    NSMutableArray<UIWindow*>* windows = [NSMutableArray array];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     for (UIWindow* window in UIApplication.sharedApplication.windows) {
@@ -79,9 +79,36 @@ static NSArray<UIWindow*>* NXAllWindows(void) {
     return windows;
 }
 
-UIWindow* NXPiPWindow(void) {
+// Every window there is to be found.
+static NSArray<UIWindow*>* NXAllWindows(void) {
+    NSMutableArray<UIWindow*>* windows = [NSMutableArray arrayWithArray:NXInternalWindows()];
+    for (UIWindow* window in NXUsualWindows()) {
+        if (![windows containsObject:window]) {
+            [windows addObject:window];
+        }
+    }
+    return windows;
+}
+
+UIWindow* NXPiPWindow(CGSize video) {
     for (UIWindow* window in NXAllWindows()) {
         if (NXPiPIsHostedWindow(window) && !window.hidden) {
+            return window;
+        }
+    }
+    if (video.width <= 0 || video.height <= 0) {
+        return nil;  // (the shape is how the window below is told apart)
+    }
+    CGSize screen = UIScreen.mainScreen.bounds.size;
+    CGFloat longSide = MAX(screen.width, screen.height), shape = video.width / video.height;
+    NSArray<UIWindow*>* usual = NXUsualWindows();
+    for (UIWindow* window in NXInternalWindows()) {
+        CGSize size = window.bounds.size;
+        if (window.hidden || ![NSStringFromClass(window.class) isEqualToString:@"UIWindow"] || [usual containsObject:window] ||
+            size.width < 40 || size.height < 20 || MAX(size.width, size.height) > longSide * 0.9) {
+            continue;
+        }
+        if (fabs(size.width / size.height - shape) < shape * 0.05) {
             return window;
         }
     }
