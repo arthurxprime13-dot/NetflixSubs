@@ -36,10 +36,7 @@ Afterwards send the debug log (**Share Debug Log** in the Fansub menu), pass or 
 
 | File | Build |
 | --- | --- |
-| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_two-finger-pip3.ipa` | newest: two-finger tap back and edge-safe, third picture in picture try, menu animation |
-| `Netflix_26.7.0_NXSubs_OLD_2026-12-05_menu-animation.ipa` | `2daecf3`: replaced by the newest one |
-| `Netflix_26.7.0_NXSubs_OLD_2026-12-05_pip-test2.ipa` | `977f876`: replaced |
-| `Netflix_26.7.0_NXSubs_OLD_2026-12-05_zoom.ipa` | `967c4c0`: zoom and side buttons passed |
+| `Netflix_26.7.0_NXSubs_LATEST_2026-12-05_two-finger-pip3.ipa` | `b541fd2`, newest: two-finger tap back and edge-safe, third picture in picture try, menu animation |
 | `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_brightness.ipa` | `8d1c178`: brightness bar removal passed, picture in picture failed |
 
 Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
