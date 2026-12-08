@@ -9,7 +9,8 @@ from the device; a passing GitHub build is not a test result.
 
 | File | Build |
 | --- | --- |
-| `Netflix_26.7.0_NXSubs_LATEST_2026-12-08_notify-test.ipa` | `5788606` plus the NXExpiry notification test (branch `expiry-notice`): newest; run V1–V5 below on this one |
+| `Netflix_26.7.0_NXSubs_LATEST_2026-12-09_expiry-reminder.ipa` | `5788606` plus NXExpiry reminders (branch `expiry-notice`, `e811a98`): newest; run V1–V5 below on this one |
+| `Netflix_26.7.0_NXSubs_OLD_2026-12-08_notify-test.ipa` | `5788606` plus the notification test: replaced |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-05_swipe-fix.ipa` | `5788606`: replaced |
 | `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_pip-working.ipa` | `b541fd2`: last confirmed |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-05_brightness.ipa` | `8d1c178`: replaced |
