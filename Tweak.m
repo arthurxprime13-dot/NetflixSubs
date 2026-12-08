@@ -1,11 +1,14 @@
-// NXExpiry, test version: shows whether a sideloaded app can post a local
-// notification, and the date its signature runs out. A plain dylib; it hooks nothing.
+// NXExpiry: reminds you before a sideloaded app's signature runs out. A plain dylib;
+// it hooks nothing.
+//
+// Whenever the app is opened or left, it books local notifications for 1 day and 2 hours
+// before the expiry date. iOS then delivers them by itself, with the app closed. In the
+// last day it also shows one alert each time the app is started.
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
-static const NSTimeInterval kStartDelay = 3;   // let the app finish opening
-static const NSTimeInterval kNoticeDelay = 15; // time to leave the app
-static NSString* const kNoticeID = @"nxexpiry.test";
+static const NSTimeInterval kStartDelay = 3;          // let the app finish opening
+static const NSTimeInterval kAlertWindow = 24 * 3600; // the alert shows this close to expiry
 
 // ExpirationDate from the provisioning profile the app was signed with. The file is a
 // signed envelope around a plain XML property list.
@@ -27,15 +30,50 @@ static NSDate* NXExpiryDate(void) {
     return [date isKindOfClass:NSDate.class] ? date : nil;
 }
 
-static NSString* NXExpiryText(NSDate* date) {
-    if (!date) {
-        return @"Expiry date: not found in this app.";
+static NSString* NXWhen(NSDate* date) {
+    return [NSDateFormatter localizedStringFromDate:date
+                                          dateStyle:NSDateFormatterFullStyle
+                                          timeStyle:NSDateFormatterShortStyle];
+}
+
+static NSString* NXAppName(void) {
+    return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"This app";
+}
+
+// Books one reminder `lead` seconds before expiry. The same identifier replaces an
+// earlier booking, so calling this again never doubles it.
+static void NXBook(UNUserNotificationCenter* center, NSDate* expiry, NSTimeInterval lead, NSString* left, NSString* identifier) {
+    NSTimeInterval wait = expiry.timeIntervalSinceNow - lead;
+    if (wait < 1) {
+        return;  // that moment has passed
     }
-    NSString* when = [NSDateFormatter localizedStringFromDate:date
-                                                    dateStyle:NSDateFormatterFullStyle
-                                                    timeStyle:NSDateFormatterShortStyle];
-    long hours = (long)(date.timeIntervalSinceNow / 3600);
-    return [NSString stringWithFormat:@"Signature expires %@ (%ld days %ld hours left).", when, hours / 24, hours % 24];
+    UNMutableNotificationContent* content = [UNMutableNotificationContent new];
+    content.title = [NSString stringWithFormat:@"%@ expires in %@", NXAppName(), left];
+    content.body = [NSString stringWithFormat:@"Reinstall before %@.", NXWhen(expiry)];
+    content.sound = UNNotificationSound.defaultSound;
+    UNTimeIntervalNotificationTrigger* trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:wait repeats:NO];
+    UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:identifier content:content trigger:trigger];
+    [center addNotificationRequest:request withCompletionHandler:^(NSError* failed) {
+        NSLog(@"[NXExpiry] %@ in %.0f s: %@", identifier, wait, failed ? failed.localizedDescription : @"booked");
+    }];
+}
+
+static void NXSchedule(void) {
+    NSDate* expiry = NXExpiryDate();
+    if (!expiry) {
+        NSLog(@"[NXExpiry] no expiry date in this app");
+        return;
+    }
+    UNUserNotificationCenter* center = UNUserNotificationCenter.currentNotificationCenter;
+    UNAuthorizationOptions options = UNAuthorizationOptionAlert | UNAuthorizationOptionSound;
+    [center requestAuthorizationWithOptions:options completionHandler:^(BOOL granted, NSError* error) {
+        if (!granted) {
+            NSLog(@"[NXExpiry] notifications not allowed: %@", error.localizedDescription);
+            return;
+        }
+        NXBook(center, expiry, 24 * 3600, @"1 day", @"nxexpiry.day");
+        NXBook(center, expiry, 2 * 3600, @"2 hours", @"nxexpiry.hours");
+    }];
 }
 
 static UIViewController* NXTopController(void) {
@@ -58,55 +96,32 @@ static UIViewController* NXTopController(void) {
 }
 
 // Tried a few times: the app may still be putting its first screen up.
-static void NXShow(NSString* message, int triesLeft) {
+static void NXShow(NSString* title, NSString* message, int triesLeft) {
     UIViewController* top = NXTopController();
     if (!top) {
         if (triesLeft > 0) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                NXShow(message, triesLeft - 1);
+                NXShow(title, message, triesLeft - 1);
             });
         }
         return;
     }
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Notification test"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [top presentViewController:alert animated:YES completion:nil];
 }
 
-static void NXFinish(NSString* result) {
-    NSString* message = [NSString stringWithFormat:@"%@\n\n%@", result, NXExpiryText(NXExpiryDate())];
-    NSLog(@"[NXExpiry] %@", message);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NXShow(message, 5);
-    });
-}
-
-static void NXRunTest(void) {
-    UNUserNotificationCenter* center = UNUserNotificationCenter.currentNotificationCenter;
-    UNAuthorizationOptions options = UNAuthorizationOptionAlert | UNAuthorizationOptionSound;
-    [center requestAuthorizationWithOptions:options completionHandler:^(BOOL granted, NSError* error) {
-        if (!granted) {
-            NXFinish([NSString stringWithFormat:@"Notifications are not allowed for this app%@. Turn them on in iPhone Settings > "
-                                                @"Notifications, then reopen the app.",
-                                                error ? [@": " stringByAppendingString:error.localizedDescription] : @""]);
-            return;
-        }
-        UNMutableNotificationContent* content = [UNMutableNotificationContent new];
-        NSString* name = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"This app";
-        content.title = [NSString stringWithFormat:@"Test: %@ can notify you", name];
-        content.body = NXExpiryText(NXExpiryDate());
-        content.sound = UNNotificationSound.defaultSound;
-        UNTimeIntervalNotificationTrigger* trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:kNoticeDelay
-                                                                                                        repeats:NO];
-        UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:kNoticeID content:content trigger:trigger];
-        [center addNotificationRequest:request withCompletionHandler:^(NSError* failed) {
-            NXFinish(failed ? [@"The test notification could not be scheduled: " stringByAppendingString:failed.localizedDescription]
-                            : [NSString stringWithFormat:@"Allowed. A test notification arrives in %.0f seconds: go to the Home "
-                                                         @"Screen now to see it.", kNoticeDelay]);
-        }];
-    }];
+static void NXWarnIfClose(void) {
+    NSDate* expiry = NXExpiryDate();
+    NSTimeInterval left = expiry.timeIntervalSinceNow;
+    if (!expiry || left <= 0 || left > kAlertWindow) {
+        return;
+    }
+    long minutes = (long)(left / 60);
+    NSString* title = [NSString stringWithFormat:@"%ld h %ld min left", minutes / 60, minutes % 60];
+    NXShow(title, [NSString stringWithFormat:@"Reinstall %@ before %@.", NXAppName(), NXWhen(expiry)], 5);
 }
 
 __attribute__((constructor)) static void NXExpiryInit(void) {
@@ -115,12 +130,20 @@ __attribute__((constructor)) static void NXExpiryInit(void) {
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification* note) {
         static BOOL started;
-        if (started) {
-            return;  // once each time the app is started
-        }
+        BOOL first = !started;
         started = YES;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kStartDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            NXRunTest();
+            NXSchedule();
+            if (first) {
+                NXWarnIfClose();  // once each time the app is started
+            }
         });
+    }];
+    // Booked again on the way out, in case the app cleared its pending notifications.
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification* note) {
+        NXSchedule();
     }];
 }
