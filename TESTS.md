@@ -4,7 +4,24 @@ A result is recorded only when it was reported from the phone.
 
 **Status:** ✅ passed · ❌ failed · ⏳ not reported yet
 
-## Build files (add-on `8fc9e44`, made 2026-12-08)
+## Reminder version (add-on `e811a98`, made 2026-12-09)
+
+| App | File |
+| --- | --- |
+| Netflix | `Netflix_26.7.0_NXSubs_LATEST_2026-12-09_expiry-reminder.ipa` |
+| X | `NeoFreeBird-X_7.4.0_12.46.1+SwipeSeek+ExpiryReminder.ipa` |
+| YouTube | `YTKACE_1.2.1_YouTube_21.49.5+ExpiryReminder.ipa` |
+
+Open each app once after installing it.
+
+| # | Check | Netflix | X | YouTube |
+| --- | --- | --- | --- | --- |
+| R1 | Opening the app shows no box | ⏳ | ⏳ | ⏳ |
+| R2 | A notification arrives 1 day before expiry, app not opened since | ⏳ | ⏳ | — |
+| R3 | A notification arrives 2 hours before expiry | ⏳ | ⏳ | — |
+| R4 | In the last 24 hours, starting the app shows the time left | ⏳ | ⏳ | ⏳ |
+
+## Test version builds (add-on `8fc9e44`, made 2026-12-08)
 
 | App | File |
 | --- | --- |
@@ -22,9 +39,9 @@ Screen straight away. A Focus mode can hide the notification: turn it off for th
 | # | Check | Netflix | X | YouTube |
 | --- | --- | --- | --- | --- |
 | N1 | The app opens and shows the "Notification test" alert | ⏳ | ✅ | ✅ |
-| N2 | The alert says "Allowed" | ✅ | ⏳ | ❌ |
-| N3 | About 15 seconds later a notification arrives on the Home Screen | ✅ | ❌ | ❌ |
-| N4 | The alert and the notification show an expiry date about 7 days ahead | ✅ | ⏳ | ✅ |
+| N2 | The alert says "Allowed" | ✅ | ✅ | ❌ |
+| N3 | About 15 seconds later a notification arrives on the Home Screen | ✅ | ✅ | ❌ |
+| N4 | The alert and the notification show an expiry date about 7 days ahead | ✅ | ✅ | ✅ |
 
 The alert comes back each time the app is started from closed. If a check fails, a
 screenshot of the alert is the most useful thing to send.
@@ -39,5 +56,6 @@ notification arrived. The cause is not known yet.
 error 1) and YouTube is not listed under Settings > Notifications. The expiry date is
 right. X also got no notification, although it is listed there as allowed.
 
-Suspected, not proven: `YTKACE.dylib` (YouTube) and `zxPluginsInject.dylib` (X) change
-the bundle ID the app reports, so iOS refuses the request.
+Later the same night X's notification arrived too, so its first miss was not a refusal.
+Suspected for YouTube only, not proven: `YTKACE.dylib` changes the bundle ID the app
+reports, so iOS refuses the request.
