@@ -1,0 +1,29 @@
+# NXExpiry device tests
+
+A result is recorded only when it was reported from the phone.
+
+**Status:** ✅ passed · ❌ failed · ⏳ not reported yet
+
+## Build files (add-on `8fc9e44`, made 2026-12-08)
+
+| App | File |
+| --- | --- |
+| Netflix | `Netflix_26.7.0_NXSubs_LATEST_2026-12-08_notify-test.ipa` |
+| X | `NeoFreeBird-X_7.4.0_12.46.1+SwipeSeek+NotifyTest-noext.ipa` |
+| YouTube | `YTKACE_1.2.1_YouTube_21.49.5+NotifyTest.ipa` |
+
+## Local notification test
+
+Install over the existing app with the same Apple ID and settings (do not delete it
+first). Open the app, tap **Allow** if iOS asks, read the alert, then go to the Home
+Screen straight away. A Focus mode can hide the notification: turn it off for the test.
+
+| # | Check | Netflix | X | YouTube |
+| --- | --- | --- | --- | --- |
+| N1 | The app opens and shows the "Notification test" alert | ⏳ | ⏳ | ⏳ |
+| N2 | The alert says "Allowed" | ⏳ | ⏳ | ⏳ |
+| N3 | About 15 seconds later a notification arrives on the Home Screen | ⏳ | ⏳ | ⏳ |
+| N4 | The alert and the notification show an expiry date about 7 days ahead | ⏳ | ⏳ | ⏳ |
+
+The alert comes back each time the app is started from closed. If a check fails, a
+screenshot of the alert is the most useful thing to send.
