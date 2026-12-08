@@ -9,7 +9,8 @@ A result is recorded only when it was reported from the phone.
 | App | File |
 | --- | --- |
 | Netflix | `Netflix_26.7.0_NXSubs_LATEST_2026-12-08_notify-test.ipa` |
-| X | `NeoFreeBird-X_7.4.0_12.46.1+SwipeSeek+NotifyTest-noext.ipa` |
+| X, full (7 App IDs) | `NeoFreeBird-X_7.4.0_12.46.1+SwipeSeek+NotifyTest.ipa` |
+| X, no extensions (1 App ID) | `NeoFreeBird-X_7.4.0_12.46.1+SwipeSeek+NotifyTest-noext.ipa` |
 | YouTube | `YTKACE_1.2.1_YouTube_21.49.5+NotifyTest.ipa` |
 
 ## Local notification test
