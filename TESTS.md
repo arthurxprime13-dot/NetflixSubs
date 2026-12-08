@@ -21,10 +21,10 @@ Screen straight away. A Focus mode can hide the notification: turn it off for th
 
 | # | Check | Netflix | X | YouTube |
 | --- | --- | --- | --- | --- |
-| N1 | The app opens and shows the "Notification test" alert | ⏳ | ✅ | ⏳ |
-| N2 | The alert says "Allowed" | ⏳ | ⏳ | ⏳ |
-| N3 | About 15 seconds later a notification arrives on the Home Screen | ⏳ | ❌ | ⏳ |
-| N4 | The alert and the notification show an expiry date about 7 days ahead | ⏳ | ⏳ | ⏳ |
+| N1 | The app opens and shows the "Notification test" alert | ⏳ | ✅ | ✅ |
+| N2 | The alert says "Allowed" | ✅ | ⏳ | ❌ |
+| N3 | About 15 seconds later a notification arrives on the Home Screen | ✅ | ❌ | ❌ |
+| N4 | The alert and the notification show an expiry date about 7 days ahead | ✅ | ⏳ | ✅ |
 
 The alert comes back each time the app is started from closed. If a check fails, a
 screenshot of the alert is the most useful thing to send.
@@ -32,3 +32,12 @@ screenshot of the alert is the most useful thing to send.
 **X, 2026-12-09** (full version, installed over the old one: still logged in, one icon).
 The alert appeared but was closed before it could be read, so N2 and N4 are open. No
 notification arrived. The cause is not known yet.
+
+**Netflix, 2026-12-09:** the notification arrived with the right expiry date.
+
+**YouTube, 2026-12-09:** the alert says notifications are not allowed (`UNErrorDomain`
+error 1) and YouTube is not listed under Settings > Notifications. The expiry date is
+right. X also got no notification, although it is listed there as allowed.
+
+Suspected, not proven: `YTKACE.dylib` (YouTube) and `zxPluginsInject.dylib` (X) change
+the bundle ID the app reports, so iOS refuses the request.
