@@ -1,0 +1,64 @@
+name: Build NXExpiry
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: main
+
+      - name: Install Dependencies
+        run: brew install make ldid
+
+      - name: Add GNU Make to PATH
+        run: echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Download Theos
+        uses: actions/checkout@v4
+        with:
+          repository: theos/theos
+          ref: master
+          path: theos
+          submodules: recursive
+
+      - name: iOS SDK Caching
+        id: SDK
+        uses: actions/cache@v4
+        with:
+          path: theos/sdks/
+          key: iOS-16.5-SDK
+
+      - name: Download iOS SDK
+        if: steps.SDK.outputs.cache-hit != 'true'
+        run: |
+          git clone -n --depth=1 --filter=tree:0 https://github.com/theos/sdks/
+          cd sdks
+          git sparse-checkout set --no-cone iPhoneOS16.5.sdk
+          git checkout
+          mv ./*.sdk "${THEOS}/sdks"
+        env:
+          THEOS: ${{ github.workspace }}/theos
+
+      - name: Build
+        run: |
+          cd main
+          make FINALPACKAGE=1
+          mkdir -p out
+          cp .theos/obj/NXExpiry.dylib out/
+          ls -la out
+        env:
+          THEOS: ${{ github.workspace }}/theos
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: NXExpiry
+          path: main/out/
+          if-no-files-found: error
