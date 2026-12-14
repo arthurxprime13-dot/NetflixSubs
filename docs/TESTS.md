@@ -9,7 +9,8 @@ from the device; a passing GitHub build is not a test result.
 
 | File | Build |
 | --- | --- |
-| `Netflix_26.7.0_NXSubs_LATEST_2026-12-09_expiry-reminder.ipa` | `5788606` plus NXExpiry reminders (branch `expiry-notice`, `e811a98`): newest; run V1–V5 below on this one |
+| `Netflix_26.9.0_NXSubs_LATEST_2026-12-14_netflix-26.9.ipa` | `ee53b15` on Netflix 26.9.0, plus NXExpiry `e811a98`: newest; run U1–U4 and V1–V5 on this one |
+| `Netflix_26.7.0_NXSubs_OLD_2026-12-09_expiry-reminder.ipa` | `5788606` plus NXExpiry reminders, Netflix 26.7.0: replaced |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-08_notify-test.ipa` | `5788606` plus the notification test: replaced |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-05_swipe-fix.ipa` | `5788606`: replaced |
 | `Netflix_26.7.0_NXSubs_TESTED_2026-12-05_pip-working.ipa` | `b541fd2`: last confirmed |
@@ -18,6 +19,21 @@ from the device; a passing GitHub build is not a test result.
 Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
 `tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
 need the patcher from their own commit).
+
+## 2026-12-14: moved to Netflix 26.9.0
+
+The native Fansub row patches four places in Netflix's own code. Those were found again
+in 26.9.0 by matching the code around them; each matched in exactly one place. Other
+features look Netflix's classes up by name and were not re-checked one by one.
+
+| # | Do this | It passes if | Status |
+| --- | --- | --- | --- |
+| U1 | Open Netflix and play an episode | No crash; the Fansub menu button shows | ⏳ |
+| U2 | Open Audio & Subtitles | The Fansub row is in the list | ⏳ |
+| U3 | Pick the Fansub row, then a Netflix subtitle, then Off | Each choice takes effect | ⏳ |
+| U4 | Brightness/volume swipes, zoom, two-finger tap, picture in picture | All work as on 26.7.0 | ⏳ |
+
+If U1 fails, the 26.7.0 builds above still work with the 26.7.0 IPA.
 
 ## 2026-12-05: brightness and volume swipes low on the screen
 
