@@ -1,42 +1,74 @@
 name: Build NXSubs
-on: push
+
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           path: main
-      - uses: actions/cache/restore@v4
+
+      - name: Install Dependencies
+        run: brew install make ldid meson ninja
+
+      - name: Add GNU Make to PATH
+        run: echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: libass Caching
+        id: libass
+        uses: actions/cache@v4
         with:
           path: main/libass-ios
           key: libass-ios-${{ hashFiles('main/ci/**') }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
+
+      - name: Build libass for iOS
+        if: steps.libass.outputs.cache-hit != 'true'
+        run: bash main/ci/build-libass.sh "$GITHUB_WORKSPACE/main/libass-ios"
+
+      - name: Download Theos
+        uses: actions/checkout@v4
+        with:
+          repository: theos/theos
+          ref: master
+          path: theos
+          submodules: recursive
+
+      - name: iOS SDK Caching
+        id: SDK
+        uses: actions/cache@v4
         with:
           path: theos/sdks/
           key: iOS-16.5-SDK
-          fail-on-cache-miss: true
-      - name: Compile arm64 library with Xcode and the existing iOS SDK
+
+      - name: Download iOS SDK
+        if: steps.SDK.outputs.cache-hit != 'true'
+        run: |
+          git clone -n --depth=1 --filter=tree:0 https://github.com/theos/sdks/
+          cd sdks
+          git sparse-checkout set --no-cone iPhoneOS16.5.sdk
+          git checkout
+          mv ./*.sdk "${THEOS}/sdks"
+        env:
+          THEOS: ${{ github.workspace }}/theos
+
+      - name: Build
         run: |
           cd main
+          make FINALPACKAGE=1
           mkdir -p out
-          sdk="$GITHUB_WORKSPACE/theos/sdks/iPhoneOS16.5.sdk"
-          test -d "$sdk"
-          sources=$(sed -n 's/^NXSubs_FILES = //p' Makefile)
-          frameworks=$(sed -n 's/^NXSubs_FRAMEWORKS = //p' Makefile)
-          args=()
-          for framework in $frameworks; do args+=(-framework "$framework"); done
-          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$sdk" -miphoneos-version-min=15.0 \
-            -fobjc-arc -fblocks -Os -DNDEBUG -dynamiclib -Ilibass-ios/include -Llibass-ios/lib \
-            -Wl,-install_name,@rpath/NXSubs.dylib -Wl,-dead_strip $sources "${args[@]}" \
-            -lass -lharfbuzz -lfribidi -lfreetype -lc++ -lz -liconv -o out/NXSubs.dylib
-          xcrun strip -x out/NXSubs.dylib
-          codesign --force -s - out/NXSubs.dylib
-          codesign --verify out/NXSubs.dylib
-          otool -L out/NXSubs.dylib
-          file out/NXSubs.dylib
-      - uses: actions/upload-artifact@v4
+          cp .theos/obj/NXSubs.dylib out/
+          ls -la out
+        env:
+          THEOS: ${{ github.workspace }}/theos
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
         with:
           name: NXSubs
           path: main/out/

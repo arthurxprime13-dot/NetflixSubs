@@ -1,7 +1,7 @@
 # NXSubs device tests
 
-Netflix 26.7.0, sideloaded on iPhone. A result is recorded only when it was reported
-from the device; a passing GitHub build is not a test result.
+Netflix, sideloaded on iPhone. Device results come from the owner.
+Builds and archive checks are recorded separately.
 
 **Status:** ✅ passed · ❌ failed · ⏳ not reported yet
 
@@ -9,7 +9,8 @@ from the device; a passing GitHub build is not a test result.
 
 | File | Build |
 | --- | --- |
-| `Netflix_26.9.0_NXSubs_LATEST_2026-12-14_netflix-26.9.ipa` | `ee53b15` on Netflix 26.9.0, plus NXExpiry `e811a98`: newest; run U1–U4 and V1–V5 on this one |
+| `Netflix_26.10.0_NXSubs_LATEST_2026-12-17_playback.ipa` | Netflix 26.10.0 (6291), NXSubs `b001981` built at `98862f2`, NXExpiry `e811a98`. Device check pending. |
+| `Netflix_26.9.0_NXSubs_OLD_2026-12-14_netflix-26.9.ipa` | Netflix 26.9.0, NXSubs `ee53b15`, NXExpiry `e811a98`. Owner reported CM:12927. |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-09_expiry-reminder.ipa` | `5788606` plus NXExpiry reminders, Netflix 26.7.0: replaced |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-08_notify-test.ipa` | `5788606` plus the notification test: replaced |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-05_swipe-fix.ipa` | `5788606`: replaced |
@@ -19,6 +20,31 @@ from the device; a passing GitHub build is not a test result.
 Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
 `tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
 need the patcher from their own commit).
+
+## 2026-12-17 — Playback on Netflix 26.10.0
+
+On 26.9.0 the owner saw CM:12927 with 7:41 **remaining** in S2:E2
+“Halloween Party”. The log recorded ten CoreMedia -12927 stops across four
+episodes with Full Quality on. Its counter covered the whole launch. The last
+filter list logged before the S2:E2 stop showed 13 allowed streams and no
+overrides. The log does not establish which stream failed or why.
+
+The 26.10.0 build starts with Full Quality off and leaves the Netflix stream
+filters untouched until the owner opts in and relaunches. Playback failures
+now include the time and nested error codes when available.
+
+Desktop checks passed for build 6291. The four row locations matched, and the
+class and selector names used for brightness, quality and timing were present.
+The ZIP passed integrity checks. Only Argo changed (header, 0x7F00 stubs and
+four sites). Both added libraries matched their build artifacts.
+
+| # | Do this | It passes if | Status |
+| --- | --- | --- | --- |
+| C1 | Leave Full Quality off. Resume S2:E2 with about 9 minutes left. | It plays past 7:41 remaining without CM:12927. | ⏳ |
+| C2 | Try S2:E1 and S2:E3 and switch subtitles using Audio & Subtitles. | Playback continues with the chosen subtitles. | ⏳ |
+
+If playback stops, use Fansub → Share Debug Log right away. Compare the same
+scene with the stock 26.10.0 IPA on the same phone and network.
 
 ## 2026-12-14: moved to Netflix 26.9.0
 
