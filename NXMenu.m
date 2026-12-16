@@ -129,6 +129,7 @@ static UIColor* NXSecondary(void) {
     UIButton* _matchAccessory;
     UISwitch* _statsSwitch;
     UISwitch* _qualitySwitch;
+    UISwitch* _diagnosticsSwitch;
     UILabel* _delayValue;
     BOOL _collapsed;             // drawn into its button, for opening and closing
     CGRect _source;
@@ -270,6 +271,15 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     [stats addTarget:self action:@selector(statsRowTapped) forControlEvents:UIControlEventTouchUpInside];
     [_stack addArrangedSubview:stats];
 
+    _diagnosticsSwitch = [UISwitch new];
+    _diagnosticsSwitch.onTintColor = UIColor.systemBlueColor;
+    [_diagnosticsSwitch addTarget:self action:@selector(diagnosticsSwitched) forControlEvents:UIControlEventValueChanged];
+    NXMenuRow* diagnostics = [[NXMenuRow alloc] initWithSymbol:@"waveform" title:@"Stream Diagnostics" accessory:_diagnosticsSwitch];
+    diagnostics.detail.text = @"Timing and variants · reopen Netflix";
+    diagnostics.detail.hidden = NO;
+    [diagnostics addTarget:self action:@selector(diagnosticsRowTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_stack addArrangedSubview:diagnostics];
+
     NXMenuRow* log = [[NXMenuRow alloc] initWithSymbol:@"doc.text" title:@"Share Debug Log" accessory:[self chevron]];
     [log addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
     [_stack addArrangedSubview:log];
@@ -398,6 +408,7 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
     }
     _statsSwitch.on = self.statsOn;
     _qualitySwitch.on = self.fullQualityOn;
+    _diagnosticsSwitch.on = self.streamDiagnosticsOn;
 }
 
 #pragma mark - Actions
@@ -528,6 +539,13 @@ static const double kFrame = 1001.0 / 24000;  // one frame of 23.976 fps video
 - (void)qualityRowTapped {
     [_qualitySwitch setOn:!_qualitySwitch.on animated:YES];
     [self qualitySwitched];
+}
+- (void)diagnosticsSwitched {
+    [self.actions panelSetStreamDiagnostics:_diagnosticsSwitch.on];
+}
+- (void)diagnosticsRowTapped {
+    [_diagnosticsSwitch setOn:!_diagnosticsSwitch.on animated:YES];
+    [self diagnosticsSwitched];
 }
 - (void)shareLog {
     [self.actions panelClose];

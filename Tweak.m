@@ -64,6 +64,10 @@ static NSString* const kShowFilesKey = @"NXSubsShowFiles";      // { show : impo
 static NSString* const kOffKey = @"NXSubsTrackOff";  // the fansub track is switched off (file kept)
 static NSString* const kRatesKey = @"NXSubsRates";  // { subtitle file name : speed from a timing match }
 static NSString* const kStatsKey = @"NXSubsStats";  // the stats panel is shown
+static NSString* const kStreamDiagnosticsKey = @"NXSubsStreamDiagnostics";
+// The probes cannot be removed from a running process. Keep the launch
+// setting consistent for installation, item inspection and sharing.
+static BOOL sStreamDiagnostics;
 static const NSTimeInterval kMatchLimit = 240;      // a timing match gives up after this long
 static NSString* const kHintKey = @"NXSubsHintShown4";
 
@@ -463,8 +467,10 @@ static NSString* NXMemory(void) {
     [self placeMenuButton];
     [self checkLength];
     [self noteItem];
-    NXQualityLogItem(self.player.currentItem);
-    NXTimingProbeItem(self.player.currentItem, _show, _episode);
+    NXQualityLogItem(self.player.currentItem, sStreamDiagnostics);
+    if (sStreamDiagnostics) {
+        NXTimingProbeItem(self.player.currentItem, _show, _episode);
+    }
     if (_matchOutput && self.player.currentItem != _matchItem) {
         [self finishMatch:@"the episode changed"];
     }
@@ -872,6 +878,7 @@ static UIView* NXControllerViewHolding(UIView* view) {
                             : (_lastMatch ? [NSString stringWithFormat:@"Last: %@", [_lastMatch summary]] : nil);
     _menu.statsOn = [NSUserDefaults.standardUserDefaults boolForKey:kStatsKey];
     _menu.fullQualityOn = [NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey];
+    _menu.streamDiagnosticsOn = [NSUserDefaults.standardUserDefaults boolForKey:kStreamDiagnosticsKey];
     [_menu refresh];
 }
 
@@ -2879,17 +2886,6 @@ static NSString* NXMbps(double bits) {
     return bits > 0 ? [NSString stringWithFormat:@"%.1f Mbps", bits / 1e6] : @"–";
 }
 
-// A FourCC such as avc1, hvc1 or ec-3 as text.
-static NSString* NXFourCC(FourCharCode code) {
-    char text[5] = { (char)(code >> 24), (char)(code >> 16), (char)(code >> 8), (char)code, 0 };
-    for (int i = 0; i < 4; i++) {
-        if (text[i] < 32 || text[i] > 126) {
-            return [NSString stringWithFormat:@"0x%08x", (unsigned)code];
-        }
-    }
-    return @(text);
-}
-
 - (NSString*)statsText {
     AVPlayer* player = self.player;
     AVPlayerItem* item = player.currentItem;
@@ -3169,6 +3165,12 @@ static NSString* NXFourCC(FourCharCode code) {
     NXLog(@"quality: Full Quality switched %@; quit and reopen Netflix to apply", on ? @"on" : @"off");
 }
 
+- (void)panelSetStreamDiagnostics:(BOOL)on {
+    [NSUserDefaults.standardUserDefaults setBool:on forKey:kStreamDiagnosticsKey];
+    [NXHaptics tick];
+    NXLog(@"Stream Diagnostics switched %@; quit and reopen Netflix to apply", on ? @"on" : @"off");
+}
+
 - (void)panelSetStats:(BOOL)on {
     [NSUserDefaults.standardUserDefaults setBool:on forKey:kStatsKey];
     [NXHaptics tick];
@@ -3327,7 +3329,7 @@ static NSString* NXFourCC(FourCharCode code) {
 
 - (void)shareLog {
     NSMutableArray<NSURL*>* files = [NSMutableArray arrayWithObject:NXLogURL()];
-    if ([NSFileManager.defaultManager fileExistsAtPath:NXTimingURL().path]) {
+    if (sStreamDiagnostics && [NSFileManager.defaultManager fileExistsAtPath:NXTimingURL().path]) {
         [files addObject:NXTimingURL()];
     }
     UIActivityViewController* share = [[UIActivityViewController alloc] initWithActivityItems:files
@@ -3370,7 +3372,11 @@ __attribute__((constructor)) static void NXInit(void) {
               [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
         NXNativeRowInstall(NXRowHost);
         NXQualityLogInstall();
-        NXTimingProbeInstall();
+        sStreamDiagnostics = [NSUserDefaults.standardUserDefaults boolForKey:kStreamDiagnosticsKey];
+        NXLog(@"Stream Diagnostics %@ (playlist and fragment probes, variant requests)", sStreamDiagnostics ? @"on" : @"off");
+        if (sStreamDiagnostics) {
+            NXTimingProbeInstall();
+        }
         NXRemoveBrightnessBar();
         NXPiPInstall();
         dispatch_async(dispatch_get_main_queue(), ^{

@@ -10,5 +10,8 @@ extern NSString* const NXFullQualityKey;
 // reported in the log and left alone.
 void NXQualityLogInstall(void);
 
-// Logs the playlist variants of an item, once per item. Main thread.
-void NXQualityLogItem(AVPlayerItem* item);
+// Monitor failures, requesting variants only for an opt-in diagnostics run.
+void NXQualityLogItem(AVPlayerItem* item, BOOL requestVariants);
+
+// Format playback codecs consistently for the stats panel and failure log.
+NSString* NXFourCC(FourCharCode code);

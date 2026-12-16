@@ -209,6 +209,44 @@ static NSString* NXFullQualityNote(void) {
             [NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey] ? @"on" : @"off", lifted];
 }
 
+NSString* NXFourCC(FourCharCode code) {
+    char text[5] = { (char)(code >> 24), (char)(code >> 16), (char)(code >> 8), (char)code, 0 };
+    for (int i = 0; i < 4; i++) {
+        if (text[i] < 32 || text[i] > 126) {
+            return [NSString stringWithFormat:@"0x%08x", (unsigned)code];
+        }
+    }
+    return @(text);
+}
+
+// Report only formats already loaded on enabled tracks. A list of available
+// playlist variants cannot tell us which codec was active at failure.
+static void NXLogFailureTracks(AVPlayerItem* item) {
+    NSMutableArray<NSString*>* formats = [NSMutableArray array];
+    for (AVPlayerItemTrack* track in item.tracks) {
+        if (!track.enabled) {
+            continue;
+        }
+        AVAssetTrack* source = track.assetTrack;
+        if (!source || [source statusOfValueForKey:@"formatDescriptions" error:nil] != AVKeyValueStatusLoaded) {
+            continue;
+        }
+        for (id description in source.formatDescriptions) {
+            CMFormatDescriptionRef format = (__bridge CMFormatDescriptionRef)description;
+            FourCharCode type = CMFormatDescriptionGetMediaType(format);
+            if (type == kCMMediaTypeVideo || type == kCMMediaTypeAudio) {
+                [formats addObject:[NSString stringWithFormat:@"%@/%@", NXFourCC(type),
+                                    NXFourCC(CMFormatDescriptionGetMediaSubType(format))]];
+            }
+        }
+    }
+    AVPlayerItemAccessLogEvent* access = item.accessLog.events.lastObject;
+    NXLog(@"quality: enabled track formats %@, presentation %.0fx%.0f, indicated bitrate %.0f, stalls %ld",
+          formats.count ? [formats componentsJoinedByString:@", "] : @"unavailable",
+          item.presentationSize.width, item.presentationSize.height,
+          access ? access.indicatedBitrate : -1.0, access ? (long)access.numberOfStalls : -1L);
+}
+
 // AVFoundation can wrap a CoreMedia failure. Keep the nested codes and
 // playback position without logging URLs, userInfo or request parameters.
 static void NXLogPlaybackFailure(NSString* event, AVPlayerItem* item, NSError* error) {
@@ -220,6 +258,7 @@ static void NXLogPlaybackFailure(NSString* event, AVPlayerItem* item, NSError* e
     NXLog(@"quality: %@ at %.2f of %.2f s: %@%@", event, CMTimeGetSeconds(item.currentTime),
           CMTimeGetSeconds(item.duration), codes.count ? [codes componentsJoinedByString:@" -> "] : @"unknown error",
           NXFullQualityNote());
+    NXLogFailureTracks(item);
 }
 
 static void NXWatchPlaybackErrors(void) {
@@ -262,14 +301,14 @@ void NXQualityLogInstall(void) {
     NXHookPending(pending, 0);
 }
 
-void NXQualityLogItem(AVPlayerItem* item) {
+void NXQualityLogItem(AVPlayerItem* item, BOOL requestVariants) {
     static __weak AVPlayerItem* last;
     static __weak AVPlayerItem* failed;
     if (item && item.status == AVPlayerItemStatusFailed && item != failed) {
         failed = item;
         NXLogPlaybackFailure(@"PLAYER ITEM FAILED", item, item.error);
     }
-    if (!item || item == last) {
+    if (!requestVariants || !item || item == last) {
         return;
     }
     last = item;
@@ -300,9 +339,8 @@ void NXQualityLogItem(AVPlayerItem* item) {
                 continue;
             }
             FourCharCode codec = video.codecTypes.firstObject.unsignedIntValue;
-            char fourcc[5] = { (char)(codec >> 24), (char)(codec >> 16), (char)(codec >> 8), (char)codec, 0 };
-            NXLog(@"quality: item %p  variant %.0fx%.0f  peak %.0f  average %.0f bit/s  %s", tag, video.presentationSize.width,
-                  video.presentationSize.height, variant.peakBitRate, variant.averageBitRate, codec ? fourcc : "?");
+            NXLog(@"quality: item %p  variant %.0fx%.0f  peak %.0f  average %.0f bit/s  %@", tag, video.presentationSize.width,
+                  video.presentationSize.height, variant.peakBitRate, variant.averageBitRate, codec ? NXFourCC(codec) : @"?");
         }
     }];
 }
