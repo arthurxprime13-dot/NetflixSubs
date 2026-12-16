@@ -234,7 +234,7 @@ static void NXLogFailureTracks(AVPlayerItem* item) {
         for (id description in source.formatDescriptions) {
             CMFormatDescriptionRef format = (__bridge CMFormatDescriptionRef)description;
             FourCharCode type = CMFormatDescriptionGetMediaType(format);
-            if (type == kCMMediaTypeVideo || type == kCMMediaTypeAudio) {
+            if (type == kCMMediaType_Video || type == kCMMediaType_Audio) {
                 [formats addObject:[NSString stringWithFormat:@"%@/%@", NXFourCC(type),
                                     NXFourCC(CMFormatDescriptionGetMediaSubType(format))]];
             }
