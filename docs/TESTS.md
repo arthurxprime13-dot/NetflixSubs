@@ -9,7 +9,8 @@ Builds and archive checks are recorded separately.
 
 | File | Build |
 | --- | --- |
-| `Netflix_26.10.0_NXSubs_LATEST_2026-12-17_playback.ipa` | Netflix 26.10.0 (6291), NXSubs `b001981` built at `98862f2`, NXExpiry `e811a98`. Device check pending. |
+| `Netflix_26.10.0_NXSubs_LATEST_2026-12-17_probes-off.ipa` | Netflix 26.10.0 (6291), NXSubs `d38fad2` and `a76159c` built at `c8046e9`, NXExpiry `e811a98`. Device check pending. |
+| `Netflix_26.10.0_NXSubs_OLD_2026-12-17_playback.ipa` | Netflix 26.10.0 (6291), NXSubs `b001981` built at `98862f2`, NXExpiry `e811a98`. Owner reported CM:12927 again. |
 | `Netflix_26.9.0_NXSubs_OLD_2026-12-14_netflix-26.9.ipa` | Netflix 26.9.0, NXSubs `ee53b15`, NXExpiry `e811a98`. Owner reported CM:12927. |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-09_expiry-reminder.ipa` | `5788606` plus NXExpiry reminders, Netflix 26.7.0: replaced |
 | `Netflix_26.7.0_NXSubs_OLD_2026-12-08_notify-test.ipa` | `5788606` plus the notification test: replaced |
@@ -20,6 +21,27 @@ Builds and archive checks are recorded separately.
 Older IPAs were deleted on 2026-12-05. Their dylibs are kept in `out/`, and
 `tools/patch_ipa.py` remakes an IPA from one and the stock IPA (builds before `36096c9`
 need the patcher from their own commit).
+
+## 2026-12-17 — Isolating CM:12927 on 26.10.0
+
+❌ The owner reproduced the failure on `98862f2`. Across two launches the
+phone recorded four CoreMedia -12927 stops in S2:E1 at 107.15, 107.54,
+107.34 and 107.31 seconds. Full Quality was off and the override count was
+zero each time. The first stop preceded NXSubs finding the new player.
+The recorded variant sample includes Dolby Vision, but does not identify
+the playing track. Stock playback has not been tested.
+
+For `c8046e9`, Stream Diagnostics starts off. This leaves playlist delivery
+and fragment tables alone and skips variant enumeration. Desktop checks
+confirmed only NXSubs.dylib changed from the prior 26.10.0 IPA.
+
+| # | Do this | It passes if | Status |
+| --- | --- | --- | --- |
+| D1 | Keep Full Quality and Stream Diagnostics off. Resume S2:E1 near 1:47 with the same HDR setting. | Playback continues past 2:00. | ⏳ |
+| D2 | If D1 fails, compare the same point in stock 26.10.0 on the same phone and network. | The stock player continues past 2:00. | ⏳ |
+
+Share the debug log after a failure. Record changes to the HDR setting
+separately so the comparison only changes one variable at a time.
 
 ## 2026-12-17 — Playback on Netflix 26.10.0
 
