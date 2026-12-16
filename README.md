@@ -56,16 +56,16 @@ Help ─────────────────────────
   rate, size, on-screen size, any resolution / bitrate cap, bitrates, download speed,
   audio format, dropped frames, buffer, tracks and the fansub's timing. The values are what
   AVFoundation reports; "–" means it gave none. A change of picture is written to the log.
-- **Quality log**: `NXSubs.log` records, on lines starting `quality:`, every video stream
-  Netflix's manifest filter was shown (with its allow or reject answer) and the variants
-  AVPlayer was given; `checked its first stream` shows each filter hook is reached.
-  Up to 600 lines per manifest (a line says when that runs out). Playback errors are
-  logged too, marked `WITH FULL QUALITY ON` when the switch had let a stream through.
-- **Timing probe**: `NXSubs-timing.txt` records Netflix's own stream timing, to compare
-  with a Blu-ray's cuts: each movie header's fragment durations and the segment durations
-  of the playlists AVPlayer is given, plus the playing item's exact duration. Numbers
-  only, no URLs. **Share Debug Log** sends it along with the log. Close and reopen Netflix
-  before the episode you want recorded.
+- **Share Debug Log** includes playback failure codes, position and available
+  format descriptions from enabled tracks. These descriptions can be missing
+  if the item has already been torn down. Full Quality adds filter decisions
+  and a count of overrides since launch.
+- **Stream Diagnostics** in Help starts off. Normal playback skips playlist
+  and fragment hooks and extra requests for the list of stream variants.
+  To compare segment timing with a Blu-ray, enable this switch, quit Netflix,
+  reopen it and play the episode. **Share Debug Log** then includes
+  `NXSubs-timing.txt` alongside `NXSubs.log`. Quit and reopen after switching
+  it off. Subtitle sync and the Stats panel work independently of this switch.
 - **Full Quality** starts off on upgrade to this build. Leave it off to use Netflix's
   own stream selection while checking playback. Turn it on in the Fansub menu to
   restore the optional quality override. Quit and reopen Netflix after changing it.
