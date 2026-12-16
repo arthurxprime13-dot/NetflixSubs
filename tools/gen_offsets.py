@@ -1,22 +1,20 @@
-"""Writes NXNativeOffsets.h for Netflix 26.9.0 (26.7.0 values are in git history,
-commit 27f1f79 and earlier). Sites were found in 26.9.0 by matching the code around the
-26.7.0 sites (branch and page offsets masked): each matched in exactly one place.
+"""Generate NXNativeOffsets.h for Netflix 26.10.0 (6291).
 
-Writes NXNativeOffsets.h: every build-dependent value of the native row, with the
-ARM64 words computed from the RVAs below. Run after changing an RVA."""
+find_sites.py matched the 26.9.0 sites from ee53b15. The second getter call
+is still 0x5B0 bytes before PICK_PLAYGRAPH. Run after changing an RVA."""
 import pathlib
 
-BUILD = "Netflix 26.9.0, com.netflix.Netflix-26.9.0-eeveedecrypter.ipa, Payload/Argo.app/Argo"
-UUID = "7984c89a1ccc360faab2ed21f6d9c4e3"
+BUILD = "Netflix 26.10.0, com.netflix.Netflix-26.10.0-eeveedecrypter.ipa, Payload/Argo.app/Argo"
+UUID = "ed7bc68579063dea9288e734f225b5aa"
 CAVE = 0x7F00          # RVA: zero padding between the load commands and __text
-SLOTS = 0x5503F00      # RVA: zero-filled slack at the end of __DATA (after __common)
-SITE_STORE = 0x23CBC3C     # AudioSubtitleSelectorStoreScreen body: loads state.subtitleOptions
-SITE_PLAYGRAPH = 0x23D3768 # PlaygraphAudioSubtitleSelectorScreen body: bl to the (audio, subtitle) getter
-SITE_PICK_STORE = 0x23CC174      # StoreScreen selectSubtitles closure thunk
-SITE_PICK_PLAYGRAPH = 0x23D3D18  # Playgraph selectSubtitles closure thunk
-PG_GETTER = 0x241FEFC
-PICK_STORE_TARGET = 0x23CC178
-PICK_PLAYGRAPH_TARGET = 0x23D3D1C
+SLOTS = 0x5667F00      # RVA: zero-filled slack at the end of __DATA (after __common)
+SITE_STORE = 0x24058FC     # AudioSubtitleSelectorStoreScreen body: loads state.subtitleOptions
+SITE_PLAYGRAPH = 0x240D428 # PlaygraphAudioSubtitleSelectorScreen body: bl to the (audio, subtitle) getter
+SITE_PICK_STORE = 0x2405E34      # StoreScreen selectSubtitles closure thunk
+SITE_PICK_PLAYGRAPH = 0x240D9D8  # Playgraph selectSubtitles closure thunk
+PG_GETTER = 0x2458778
+PICK_STORE_TARGET = 0x2405E38
+PICK_PLAYGRAPH_TARGET = 0x240D9DC
 
 def rel26(op, pc, target): return op | (((target - pc) >> 2) & 0x3FFFFFF)
 def b(pc, t): return rel26(0x14000000, pc, t)

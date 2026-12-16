@@ -14,7 +14,9 @@ static const NSUInteger kMaxLines = 600;    // per manifest: a new manifest star
 // the screen's native long side.
 static const double kMaxHeightPerScreenSide = 1.25;
 
-NSString* const NXFullQualityKey = @"NXSubsFullQuality";
+// Require a fresh opt-in after the 26.9 playback failure. Keep the old
+// preference intact for installations that go back to the previous build.
+NSString* const NXFullQualityKey = @"NXSubsFullQualityV2";
 static double sScreenLongSide;  // native pixels; 0 until read on the main thread
 static int32_t sLifted;          // streams Full Quality let through since launch
 
@@ -200,16 +202,26 @@ static void NXHookPending(NSMutableArray<NSString*>* pending, int attempt) {
     });
 }
 
-// " with Full Quality on (N streams let through)" when it may be the cause; "" otherwise.
+// The counter spans all titles this launch. It cannot identify the playing stream.
 static NSString* NXFullQualityNote(void) {
     int32_t lifted = __atomic_load_n(&sLifted, __ATOMIC_RELAXED);
-    if (![NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey] || lifted == 0) {
-        return @"";
-    }
-    return [NSString stringWithFormat:@" WITH FULL QUALITY ON (%d streams let through); switch it off if this repeats", lifted];
+    return [NSString stringWithFormat:@" (Full Quality setting %@, %d overrides since launch)",
+            [NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey] ? @"on" : @"off", lifted];
 }
 
-// Playback errors, tagged when Full Quality had let a rejected stream through.
+// AVFoundation can wrap a CoreMedia failure. Keep the nested codes and
+// playback position without logging URLs, userInfo or request parameters.
+static void NXLogPlaybackFailure(NSString* event, AVPlayerItem* item, NSError* error) {
+    NSMutableArray<NSString*>* codes = [NSMutableArray array];
+    while ([error isKindOfClass:NSError.class] && codes.count < 6) {
+        [codes addObject:[NSString stringWithFormat:@"%@ %ld", error.domain, (long)error.code]];
+        error = error.userInfo[NSUnderlyingErrorKey];
+    }
+    NXLog(@"quality: %@ at %.2f of %.2f s: %@%@", event, CMTimeGetSeconds(item.currentTime),
+          CMTimeGetSeconds(item.duration), codes.count ? [codes componentsJoinedByString:@" -> "] : @"unknown error",
+          NXFullQualityNote());
+}
+
 static void NXWatchPlaybackErrors(void) {
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
     [center addObserverForName:AVPlayerItemNewErrorLogEntryNotification object:nil queue:NSOperationQueue.mainQueue
@@ -219,22 +231,27 @@ static void NXWatchPlaybackErrors(void) {
                         if (!e) {
                             return;
                         }
-                        NSString* line = [NSString stringWithFormat:@"error %ld %@: %@", (long)e.errorStatusCode,
-                                                                    e.errorDomain ?: @"?", e.errorComment ?: @"no comment"];
+                        NSString* line = [NSString stringWithFormat:@"error %ld %@", (long)e.errorStatusCode,
+                                                                    e.errorDomain ?: @"?"];
                         if (NXOnce([NSString stringWithFormat:@"%p %@", item, line])) {
-                            NXLog(@"quality: playback %@%@", line, NXFullQualityNote());
+                            NXLog(@"quality: playback %@ at %.2f s%@", line, CMTimeGetSeconds(item.currentTime),
+                                  NXFullQualityNote());
                         }
                     }];
     [center addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification object:nil queue:NSOperationQueue.mainQueue
                     usingBlock:^(NSNotification* note) {
-                        NSError* error = note.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey];
-                        NXLog(@"quality: PLAYBACK STOPPED: %@ (%@ %ld)%@", error.localizedDescription ?: @"no reason given",
-                              error.domain ?: @"?", (long)error.code, NXFullQualityNote());
+                        AVPlayerItem* item = note.object;
+                        NSError* error = note.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey] ?: item.error;
+                        NXLogPlaybackFailure(@"PLAYBACK STOPPED", item, error);
                     }];
 }
 
 void NXQualityLogInstall(void) {
     NXWatchPlaybackErrors();
+    if (![NSUserDefaults.standardUserDefaults boolForKey:NXFullQualityKey]) {
+        NXLog(@"quality: Full Quality off, leaving Netflix's stream filters untouched");
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         CGSize native = UIScreen.mainScreen.nativeBounds.size;
         sScreenLongSide = MAX(native.width, native.height);
@@ -250,9 +267,7 @@ void NXQualityLogItem(AVPlayerItem* item) {
     static __weak AVPlayerItem* failed;
     if (item && item.status == AVPlayerItemStatusFailed && item != failed) {
         failed = item;
-        NSError* error = item.error;
-        NXLog(@"quality: PLAYER ITEM FAILED: %@ (%@ %ld)%@", error.localizedDescription ?: @"no reason given",
-              error.domain ?: @"?", (long)error.code, NXFullQualityNote());
+        NXLogPlaybackFailure(@"PLAYER ITEM FAILED", item, item.error);
     }
     if (!item || item == last) {
         return;

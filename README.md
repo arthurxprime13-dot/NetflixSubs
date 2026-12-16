@@ -1,7 +1,7 @@
 # NXSubs
 
 Your own subtitles (fansub `.ass`, or `.srt` / `.vtt`) and Outplayer-style gestures in
-Netflix, sideloaded on iPhone. Made for Netflix 26.7.0 (`com.netflix.Netflix_v26.7.0_und3fined.ipa`).
+Netflix, sideloaded on iPhone. The current native row targets Netflix 26.10.0 (6291).
 
 Subtitles are drawn by **libass**, the renderer mpv uses, so styles, positions, signs,
 karaoke and fonts look like they do in mpv/Outplayer.
@@ -66,10 +66,10 @@ Help ─────────────────────────
   of the playlists AVPlayer is given, plus the playing item's exact duration. Numbers
   only, no URLs. **Share Debug Log** sends it along with the log. Close and reopen Netflix
   before the episode you want recorded.
-- **Full Quality** (menu, off by default): Netflix 26.7.0 can reject its higher-VMAF
-  streams, 1080p included, on a phone. With the switch on, a rejected stream is let through
-  if its height passes the filter's screen rule. Close and reopen Netflix after changing it,
-  since a title's streams may already have been filtered. Uses more data.
+- **Full Quality** starts off on upgrade to this build. Leave it off to use Netflix's
+  own stream selection while checking playback. Turn it on in the Fansub menu to
+  restore the optional quality override. Quit and reopen Netflix after changing it.
+  Higher quality streams may use more data.
 - While the fansub is on, Netflix's own subtitles are switched off in the player
   (AVFoundation) and come back when it is switched off.
 - The menu grows out of its button and shrinks back into it, like iOS's own menus.
@@ -135,9 +135,8 @@ new playing item and the memory in use once a minute, to narrow down an app that
 
 ## Native row (branch `native-row`, not yet tested on a device)
 
-A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
-(`com.netflix.Netflix_v26.7.0_und3fined.ipa`) only: the values are in
-`NXNativeOffsets.h`.
+A **Fansub** row inside Netflix's own Audio & Subtitles list. The offsets in
+`NXNativeOffsets.h` match `com.netflix.Netflix-26.10.0-eeveedecrypter.ipa`.
 
 - Tapping the row switches the fansub on and sets Netflix's subtitles to Off; with no
   file loaded it opens the importer. Tapping a Netflix subtitle, or Netflix's Off,
@@ -147,20 +146,20 @@ A **Fansub** row inside Netflix's own Audio & Subtitles list. Netflix 26.7.0
 - Netflix redraws its list only when its own selection changes. For Fansub to Off and
   back (Netflix is on Off both times), it is first given another of its options, then
   the intended one a moment later, so the checkmark moves.
-- Needs the executable patched; build the IPA instead of injecting in Sideloadly:
+- Build the native row using the matching stock IPA and dylib.
 
-      python tools/patch_ipa.py <stock.ipa> out/NXSubs.dylib Netflix_26.7.0_NXSubs_native.ipa
+      python -I tools/patch_ipa.py <stock.ipa> out/NXSubs.dylib Netflix_26.10.0_NXSubs_native.ipa
 
-  Then sign and install it with Sideloadly **without** injecting the dylib.
+  Append `--share-documents` only if you want to expose the app's Documents
+  folder in Files. **Share Debug Log** works through the in-app share sheet.
 - How: four one-instruction patches in `Argo` branch to stubs in unused header padding,
   which call the dylib through three pointers in unused `__DATA` space. Until the dylib
   fills them, the stubs behave like the original code.
 
 ## Install
 
-1. Get `NXSubs.dylib` from the latest GitHub Actions run (artifact **NXSubs**).
-2. In Sideloadly, inject it into the Netflix IPA (Advanced options → Inject dylibs).
-3. Sign and install as usual.
+Sign and install the prepared IPA in PlumeImpactor with the same account as
+the existing installation. The IPA already includes NXSubs.
 
 ## How it works
 

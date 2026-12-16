@@ -1,9 +1,9 @@
 """Builds a new IPA: the stock Netflix IPA + the native-row patch + NXSubs.dylib.
 
-    python tools/patch_ipa.py <stock.ipa> <NXSubs.dylib> <new.ipa>
+    python tools/patch_ipa.py <stock.ipa> <NXSubs.dylib> <new.ipa> [--share-documents]
 
-Refuses to overwrite anything. The result must be signed (Sideloadly) without
-injecting NXSubs.dylib again."""
+Keep Netflix's Info.plist unchanged unless file sharing was requested.
+Refuses to overwrite anything. Sign without injecting NXSubs.dylib again."""
 import pathlib, plistlib, re, struct, sys, zipfile
 
 APP = "Payload/Argo.app/"
@@ -71,7 +71,7 @@ def patch(binary, o):
     struct.pack_into("<2I", d, 16, ncmds + 1, sizeofcmds + length)
     return bytes(d)
 
-def main(source, dylib, target):
+def main(source, dylib, target, share_documents=False):
     if pathlib.Path(target).exists():
         raise SystemExit(f"{target} exists; refusing to overwrite")
     o = offsets()
@@ -80,15 +80,15 @@ def main(source, dylib, target):
         raise SystemExit("this NXSubs.dylib has no native row; build the native-row sources first")
     with zipfile.ZipFile(source) as src:
         executable = patch(src.read(APP + "Argo"), o)
-        info_raw = src.read(APP + "Info.plist")
-        info = plistlib.loads(info_raw)
-        info["UIFileSharingEnabled"] = info["LSSupportsOpeningDocumentsInPlace"] = True
-        fmt = plistlib.FMT_BINARY if info_raw.startswith(b"bplist") else plistlib.FMT_XML
         with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as out:
             for item in src.infolist():
                 if item.filename == APP + "Argo":
                     out.writestr(item, executable)
-                elif item.filename == APP + "Info.plist":
+                elif share_documents and item.filename == APP + "Info.plist":
+                    info_raw = src.read(item)
+                    info = plistlib.loads(info_raw)
+                    info["UIFileSharingEnabled"] = info["LSSupportsOpeningDocumentsInPlace"] = True
+                    fmt = plistlib.FMT_BINARY if info_raw.startswith(b"bplist") else plistlib.FMT_XML
                     out.writestr(item, plistlib.dumps(info, fmt=fmt))
                 else:
                     out.writestr(item, src.read(item))
@@ -99,6 +99,6 @@ def main(source, dylib, target):
     print("wrote", target)
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) != 4 and sys.argv[4:] != ["--share-documents"]:
         raise SystemExit(__doc__)
-    main(*sys.argv[1:])
+    main(*sys.argv[1:4], share_documents=len(sys.argv) == 5)

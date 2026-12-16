@@ -1,7 +1,5 @@
-//  Netflix's manifest stream filter: logs which video streams it was shown, what it
-//  answered and which variants AVPlayer got. With Full Quality on, a stream it rejects
-//  is let through if its height passes the filter's own screen rule; otherwise every
-//  hooked method returns the original's value.
+//  Log AVPlayer playback errors and variants. Install Netflix stream filter
+//  hooks only when Full Quality was explicitly enabled before launch.
 
 #import <AVFoundation/AVFoundation.h>
 

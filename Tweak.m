@@ -3166,7 +3166,7 @@ static NSString* NXFourCC(FourCharCode code) {
 - (void)panelSetFullQuality:(BOOL)on {
     [NSUserDefaults.standardUserDefaults setBool:on forKey:NXFullQualityKey];
     [NXHaptics tick];
-    NXLog(@"quality: Full Quality switched %@; applies to streams filtered from now on", on ? @"on" : @"off");
+    NXLog(@"quality: Full Quality switched %@; quit and reopen Netflix to apply", on ? @"on" : @"off");
 }
 
 - (void)panelSetStats:(BOOL)on {
