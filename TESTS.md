@@ -18,6 +18,7 @@ Updated apps, 2026-12-14 (same add-on):
 | --- | --- |
 | Netflix 26.9.0 | `Netflix_26.9.0_NXSubs_LATEST_2026-12-14_netflix-26.9.ipa` |
 | X 12.51 | `NeoFreeBird-X_7.4.2_12.51+SwipeSeek+ExpiryReminder.ipa` |
+| X 12.53 (2026-12-20) | `NeoFreeBird-X_7.5.0_12.53+SwipeSeek+ExpiryReminder.ipa` |
 | YouTube 21.50.4 | `YTKACE_1.2.2_YouTube_21.50.4+ExpiryReminder.ipa` |
 
 Open each app once after installing it.
